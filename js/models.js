@@ -4,16 +4,66 @@
 import * as T from 'three';
 
 const std = (color, roughness, metalness) => new T.MeshStandardMaterial({ color, roughness, metalness });
+
+/** Hull plating: panel seams, rivets and wind-blown dust staining, drawn once onto a canvas. */
+function panelTexture() {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  g.fillStyle = '#e9e4dc';
+  g.fillRect(0, 0, size, size);
+  for (let i = 0; i < 900; i++) {
+    const v = 205 + Math.random() * 45;
+    g.fillStyle = `rgba(${v},${v - 6},${v - 14},0.25)`;
+    g.fillRect(Math.random() * size, Math.random() * size, 2 + Math.random() * 26, 1 + Math.random() * 3);
+  }
+  // Dust settles at the bottom of each plate and streaks downward.
+  const stain = g.createLinearGradient(0, 0, 0, size);
+  stain.addColorStop(0, 'rgba(160,84,48,0)');
+  stain.addColorStop(0.6, 'rgba(160,84,48,0.06)');
+  stain.addColorStop(1, 'rgba(150,76,42,0.5)');
+  g.fillStyle = stain;
+  g.fillRect(0, 0, size, size);
+  for (let i = 0; i < 70; i++) {
+    const x = Math.random() * size, h = 60 + Math.random() * 220;
+    const streak = g.createLinearGradient(0, size - h, 0, size);
+    streak.addColorStop(0, 'rgba(140,72,40,0)');
+    streak.addColorStop(1, 'rgba(140,72,40,0.28)');
+    g.fillStyle = streak;
+    g.fillRect(x, size - h, 2 + Math.random() * 7, h);
+  }
+  g.strokeStyle = 'rgba(40,36,34,0.75)';
+  g.lineWidth = 3;
+  for (const y of [0, 170, 340]) { g.beginPath(); g.moveTo(0, y + 1.5); g.lineTo(size, y + 1.5); g.stroke(); }
+  for (let row = 0; row < 3; row++) {
+    for (let k = 0; k < 4; k++) {
+      const x = (k * 128 + row * 47) % size;
+      g.beginPath(); g.moveTo(x + 1.5, row * 170); g.lineTo(x + 1.5, row * 170 + 170); g.stroke();
+      g.fillStyle = 'rgba(60,55,52,0.7)';
+      for (const [dx, dy] of [[10, 10], [118, 10], [10, 160], [118, 160]]) {
+        g.beginPath(); g.arc((x + dx) % size, row * 170 + dy, 2.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+  }
+  const tex = new T.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = T.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  tex.anisotropy = 8;
+  tex.colorSpace = T.SRGBColorSpace;
+  return tex;
+}
+const panels = panelTexture();
 const glow = (color, intensity) => new T.MeshStandardMaterial({ color: 0x050505, emissive: color, emissiveIntensity: intensity, roughness: 0.6 });
 
 export const MAT = {
-  hull: std(0xd8d2c8, 0.55, 0.15),
-  dark: std(0x26282f, 0.5, 0.55),
-  metal: std(0x8b9099, 0.35, 0.85),
+  hull: new T.MeshStandardMaterial({ color: 0xc9c2b7, roughness: 0.52, metalness: 0.2, map: panels, bumpMap: panels, bumpScale: 0.6 }),
+  dark: std(0x24262c, 0.42, 0.7),
+  metal: std(0x9aa0aa, 0.28, 0.95),
   orange: std(0xe8641e, 0.6, 0.1),
-  suit: std(0xece7df, 0.7, 0.05),
-  visor: new T.MeshStandardMaterial({ color: 0xffa530, roughness: 0.12, metalness: 1, emissive: 0x4a2600, emissiveIntensity: 1 }),
-  glass: new T.MeshStandardMaterial({ color: 0x9fdcff, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.2, emissive: 0x06161e, emissiveIntensity: 1, side: T.DoubleSide, depthWrite: false }),
+  suit: std(0xdcd5ca, 0.78, 0.02),
+  visor: new T.MeshStandardMaterial({ color: 0xffb14a, roughness: 0.06, metalness: 1, emissive: 0x2a1500, emissiveIntensity: 1, envMapIntensity: 2.2 }),
+  glass: new T.MeshStandardMaterial({ color: 0x9fdcff, roughness: 0.05, metalness: 0.3, envMapIntensity: 1.0, transparent: true, opacity: 0.2, emissive: 0x06161e, emissiveIntensity: 1, side: T.DoubleSide, depthWrite: false }),
   ice: glow(0x7fe7ff, 2.6),
   amber: glow(0xffb454, 2.6),
   alarm: glow(0xff5a45, 3.2),
@@ -43,6 +93,20 @@ export function makePlayer() {
   part(g, new T.BoxGeometry(0.2, 0.1, 0.34), MAT.orange, -0.4, 1.55, 0);
   part(g, new T.BoxGeometry(0.2, 0.1, 0.34), MAT.orange, 0.4, 1.55, 0);
   part(g, new T.BoxGeometry(0.66, 0.09, 0.42), MAT.dark, 0, 0.92, 0);
+  part(g, new T.TorusGeometry(0.2, 0.045, 8, 20), MAT.metal, 0, 1.6, 0).rotation.x = Math.PI / 2;
+  part(g, new T.BoxGeometry(0.3, 0.2, 0.1), MAT.dark, 0, 1.3, -0.3);
+  part(g, new T.BoxGeometry(0.05, 0.04, 0.02), MAT.amber, -0.07, 1.33, -0.355);
+  part(g, new T.BoxGeometry(0.05, 0.04, 0.02), MAT.ice, 0.07, 1.33, -0.355);
+  part(g, new T.CylinderGeometry(0.045, 0.045, 0.12, 8), MAT.metal, -0.23, 1.86, -0.08).rotation.z = Math.PI / 2;
+  part(g, new T.CylinderGeometry(0.045, 0.045, 0.12, 8), MAT.metal, 0.23, 1.86, -0.08).rotation.z = Math.PI / 2;
+  part(g, new T.SphereGeometry(0.035, 8, 6), MAT.amber, -0.3, 1.86, -0.1);
+  part(g, new T.SphereGeometry(0.035, 8, 6), MAT.amber, 0.3, 1.86, -0.1);
+  for (const sx of [-1, 1]) {
+    const hose = part(g, new T.TorusGeometry(0.2, 0.025, 6, 14, Math.PI), MAT.dark, sx * 0.14, 1.62, 0.2);
+    hose.rotation.y = Math.PI / 2;
+  }
+  part(g, new T.CylinderGeometry(0.07, 0.07, 0.5, 10), MAT.metal, -0.13, 1.3, 0.44);
+  part(g, new T.CylinderGeometry(0.07, 0.07, 0.5, 10), MAT.metal, 0.13, 1.3, 0.44);
 
   const limb = new T.CapsuleGeometry(0.115, 0.42, 4, 8);
   const legs = [];
@@ -51,6 +115,8 @@ export function makePlayer() {
     hip.position.set(sx * 0.17, 0.86, 0);
     part(hip, limb, MAT.suit, 0, -0.36, 0);
     part(hip, new T.BoxGeometry(0.2, 0.14, 0.36), MAT.dark, 0, -0.74, -0.05);
+    part(hip, new T.BoxGeometry(0.17, 0.14, 0.08), MAT.orange, 0, -0.4, -0.11);
+    part(hip, new T.TorusGeometry(0.125, 0.025, 6, 14), MAT.metal, 0, -0.62, 0).rotation.x = Math.PI / 2;
     g.add(hip);
     legs.push(hip);
   }
@@ -58,11 +124,13 @@ export function makePlayer() {
   const leftArm = new T.Group();
   leftArm.position.set(-0.43, 1.5, 0);
   part(leftArm, armGeo, MAT.suit, 0, -0.28, 0);
+  part(leftArm, new T.SphereGeometry(0.1, 10, 8), MAT.dark, 0, -0.56, 0);
   g.add(leftArm);
   const rightArm = new T.Group();
   rightArm.position.set(0.43, 1.5, 0);
   rightArm.rotation.x = 1.25;
   part(rightArm, armGeo, MAT.suit, 0, -0.28, 0);
+  part(rightArm, new T.SphereGeometry(0.1, 10, 8), MAT.dark, 0, -0.56, 0);
   g.add(rightArm);
 
   const gun = new T.Group();
@@ -70,9 +138,12 @@ export function makePlayer() {
   part(gun, new T.BoxGeometry(0.11, 0.16, 0.78), MAT.dark);
   part(gun, new T.CylinderGeometry(0.035, 0.035, 0.36, 8), MAT.metal, 0, 0.02, -0.55).rotation.x = Math.PI / 2;
   part(gun, new T.BoxGeometry(0.125, 0.03, 0.4), MAT.amber, 0, 0.07, -0.05);
+  part(gun, new T.BoxGeometry(0.08, 0.2, 0.1), MAT.dark, 0, -0.16, 0.12);
+  part(gun, new T.BoxGeometry(0.09, 0.12, 0.3), MAT.metal, 0, -0.02, 0.5);
+  part(gun, new T.CylinderGeometry(0.03, 0.03, 0.22, 8), MAT.metal, 0, 0.13, 0.05).rotation.x = Math.PI / 2;
   g.add(gun);
 
-  return { group: g, legs, leftArm };
+  return { group: g, legs, leftArm, rightArm, gun };
 }
 
 // ---------------------------------------------------------------- structures
@@ -229,6 +300,19 @@ function buildCrawler(glowMat, opts = {}) {
 }
 
 const GLOW = { magenta: glow(0xff3df0, 3.4), acid: glow(0xb6ff3d, 3.0), red: glow(0xff4530, 3.6) };
+
+/** Make the creatures' markings throb slowly, each kind out of step with the others. */
+export function pulseGlow(time, night) {
+  // Running lights read as lit strips by day and as real light sources after dark.
+  const level = 1.15 + night * 1.5;
+  MAT.ice.emissiveIntensity = level;
+  MAT.amber.emissiveIntensity = level;
+  MAT.alarm.emissiveIntensity = level + 0.6;
+  MAT.grow.emissiveIntensity = 0.7 + night * 0.8;
+  GLOW.magenta.emissiveIntensity = 3.0 + Math.sin(time * 4.1) * 1.1;
+  GLOW.acid.emissiveIntensity = 2.7 + Math.sin(time * 3.3 + 1) * 1.0;
+  GLOW.red.emissiveIntensity = 3.2 + Math.sin(time * 2.2 + 2) * 1.3;
+}
 const creatureProtos = {
   crawler: buildCrawler(GLOW.magenta),
   spitter: buildCrawler(GLOW.acid, { sac: true }),

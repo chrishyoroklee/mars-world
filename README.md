@@ -37,9 +37,9 @@ On a phone or tablet: left thumb walks, right thumb looks, and the on-screen but
 | --- | --- |
 | `index.html` | Page, HUD markup and styles |
 | `js/main.js` | Game rules, input, HUD, frame loop |
-| `js/world.js` | Renderer, sky, lighting, terrain, particles, post-processing |
+| `js/world.js` | Renderer, sky, sun and moon cycle, terrain and its textures, rocks, particles, final image pass |
 | `js/models.js` | Astronaut, structures and creatures, built from primitives |
-| `js/audio.js` | Synthesised sound effects |
+| `js/audio.js` | Synthesised sound effects, ambient score, wind and suit breathing |
 | `js/util.js` | Math helpers and terrain noise |
 
 Three.js 0.187.0 and its bloom pass load from the jsDelivr CDN through the import map in `index.html`, so the game needs a network connection.

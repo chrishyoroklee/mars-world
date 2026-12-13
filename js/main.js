@@ -3,11 +3,11 @@
 import * as T from 'three';
 import { clamp, lerp, rand, lerpAngle, raySphere, compassName } from './util.js';
 import {
-  canvas, scene, camera, heightAt, rayTerrain, WORLD_RADIUS, applyEnv, followLight, headlamp,
-  emit, fireTracer, updateEffects, watchFrameRate, render,
+  canvas, scene, camera, heightAt, rayTerrain, WORLD_RADIUS, boulders, setEnvironment, followLight, headlamp,
+  emit, puff, flash, fireTracer, updateEffects, watchFrameRate, render,
 } from './world.js';
-import { MAT, makePlayer, makeStructure, makeGhost, makeCreature, pickupGeo, spitGeo, spitMat } from './models.js';
-import { initAudio, toggleMute, sfx } from './audio.js';
+import { MAT, makePlayer, makeStructure, makeGhost, makeCreature, pulseGlow, pickupGeo, spitGeo, spitMat } from './models.js';
+import { initAudio, toggleMute, sfx, updateMusic } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -29,7 +29,9 @@ const KIND = {
   brute: { hp: 420, speed: 2.9, dmg: 32, every: 1.3, r: 1.9, scale: 2.6, h: 0.6, hitR: 0.9, ore: 60, color: [3.2, 0.6, 0.4] },
 };
 
-const AMBER = [3, 1.9, 0.7], ICE = [1.1, 2.5, 3], DUST = [0.8, 0.42, 0.25], WHITE = [2.5, 2.5, 2.5];
+const AMBER = [3, 1.9, 0.7], ICE = [1.1, 2.5, 3], WHITE = [2.5, 2.5, 2.5];
+const SMOKE = { tint: [0.1, 0.09, 0.09], alpha: 0.5, rise: 1.6 };
+const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
 const TURRET_RANGE = 30;
@@ -39,12 +41,12 @@ const SENS = 0.0022;
 // ---------------------------------------------------------------- state
 
 const S = {
-  screen: 'menu', phase: 'day', sol: 1, timer: 50, ore: 100, night: 0,
-  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0,
+  screen: 'menu', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
+  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0,
 };
 const player = {
   pos: new T.Vector3(3, 0, -11), yaw: 0.25, pitch: -0.12, vy: 0, grounded: true,
-  hp: 100, maxHp: 100, cool: 0, hurt: 0, stride: 0,
+  hp: 100, maxHp: 100, cool: 0, hurt: 0, stride: 0, kick: 0, effort: 0,
 };
 const structures = [];
 const enemies = [];
@@ -75,7 +77,8 @@ for (const type of BUILD_ORDER) {
 function addStructure(type, x, z, yaw) {
   const def = STRUCT[type];
   const mesh = makeStructure(type);
-  mesh.position.set(x, heightAt(x, z), z);
+  const pos = new T.Vector3(x, heightAt(x, z), z);
+  mesh.position.copy(pos);
   mesh.rotation.y = type === 'turret' ? 0 : yaw;
   scene.add(mesh);
   const bar = new T.Sprite(new T.SpriteMaterial({ color: 0x7fe7ff, depthTest: false, transparent: true, fog: false }));
@@ -84,7 +87,8 @@ function addStructure(type, x, z, yaw) {
   bar.visible = false;
   mesh.add(bar);
   const s = {
-    type, def, mesh, bar, yaw, r: def.r, hp: def.hp, maxHp: def.hp, pos: mesh.position, dead: false, t: 0, cool: rand(0.4),
+    type, def, mesh, bar, yaw, pos, r: def.r, hp: def.hp, maxHp: def.hp, dead: false, t: 0, cool: rand(0.4),
+    rise: type === 'hub' ? 1 : 0, smoke: 0,
     head: mesh.getObjectByName('head'), bit: mesh.getObjectByName('bit'), beacon: mesh.getObjectByName('beacon'),
   };
   structures.push(s);
@@ -124,6 +128,10 @@ function damageStructure(s, dmg) {
   s.bar.material.dispose();
   emit(s.pos.x, s.pos.y + 1.2, s.pos.z, AMBER, 60, 11, 1.1);
   emit(s.pos.x, s.pos.y + 1.2, s.pos.z, WHITE, 24, 7, 0.6);
+  puff(s.pos.x, s.pos.y + 1, s.pos.z, 14, 4, 1.6, 3.2, SMOKE);
+  puff(s.pos.x, s.pos.y + 0.4, s.pos.z, 12, 6, 1.4, 2.6);
+  flash(s.pos.x, s.pos.y + 2, s.pos.z, AMBER, 400);
+  addShake(0.6, s.pos);
   sfx.crash();
   if (s.type === 'dome') { player.maxHp -= 25; player.hp = Math.min(player.hp, player.maxHp); }
   if (s === hub) gameOver('hub');
@@ -134,8 +142,25 @@ function updateStructures(dt) {
   for (let i = structures.length - 1; i >= 0; i--) {
     const s = structures[i];
     if (s.dead) { structures.splice(i, 1); continue; }
+    if (s.rise < 1) {
+      // New structures push up out of the regolith before they switch on.
+      s.rise = Math.min(1, s.rise + dt * 1.1);
+      const k = 1 - s.rise;
+      s.mesh.position.y = s.pos.y - k * k * (s.def.h + 0.6);
+      if (Math.random() < dt * 22) puff(s.pos.x + rand(-1, 1) * s.r, s.pos.y + 0.2, s.pos.z + rand(-1, 1) * s.r, 1, 1.5, 0.8, 1.6);
+      if (s.rise >= 1) { addShake(0.18, s.pos); puff(s.pos.x, s.pos.y + 0.2, s.pos.z, 10, 4.5, 1.0, 2.2); }
+      continue;
+    }
     if (S.phase === 'day' && s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + s.maxHp * 0.035 * dt);
     const f = s.hp / s.maxHp;
+    if (f < 0.5) {
+      s.smoke -= dt;
+      if (s.smoke <= 0) {
+        s.smoke = 0.1 + f * 0.5;
+        puff(s.pos.x + rand(-0.4, 0.4) * s.r, s.pos.y + s.def.h * 0.8, s.pos.z + rand(-0.4, 0.4) * s.r, 1, 0.5, 0.7, 2.6, SMOKE);
+        if (Math.random() < 0.3) emit(s.pos.x + rand(-0.5, 0.5) * s.r, s.pos.y + s.def.h * 0.6, s.pos.z + rand(-0.5, 0.5) * s.r, AMBER, 4, 3, 0.4);
+      }
+    }
     s.bar.visible = f < 0.995;
     if (s.bar.visible) {
       s.bar.scale.set(Math.max(0.05, 2.6 * f), 0.16, 1);
@@ -168,6 +193,7 @@ function updateStructures(dt) {
           _b.set(best.pos.x, best.pos.y + best.kind.h * best.kind.scale, best.pos.z);
           fireTracer(_a, _b, ICE, 0.05);
           emit(_a.x, _a.y, _a.z, ICE, 2, 2, 0.15);
+          flash(_a.x, _a.y, _a.z, ICE, 45);
           damageEnemy(best, 9);
           sfx.turret();
         }
@@ -195,6 +221,9 @@ function placementProblem(type, x, z) {
   }
   for (const e of enemies) {
     if (Math.hypot(x - e.pos.x, z - e.pos.z) < def.r + e.r) return 'SOMETHING IS IN THE WAY';
+  }
+  for (const b of boulders) {
+    if (Math.hypot(x - b.x, z - b.z) < def.r + b.r) return 'A BOULDER IS IN THE WAY';
   }
   return '';
 }
@@ -226,8 +255,8 @@ function tryPlace() {
   S.ore -= def.cost;
   S.built++;
   addStructure(buildSel, g.position.x, g.position.z, g.rotation.y);
-  emit(g.position.x, g.position.y + 0.4, g.position.z, ICE, 34, 6, 0.7);
-  emit(g.position.x, g.position.y + 0.2, g.position.z, DUST, 30, 5, 0.9, 3);
+  emit(g.position.x, g.position.y + 0.4, g.position.z, ICE, 24, 5, 0.6);
+  puff(g.position.x, g.position.y + 0.2, g.position.z, 8, 3.5, 0.9, 1.8);
   sfx.build();
   if (buildSel !== 'wall' || S.ore < def.cost) selectBuild(buildSel);
 }
@@ -247,7 +276,7 @@ function spawnEnemy(kindName) {
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: rand(0.5), flash: 0, rise: 0,
     step: rand(6), dead: false, facing: 0,
   });
-  emit(x, heightAt(x, z) + 0.2, z, DUST, 18, 4, 0.9, 3);
+  puff(x, heightAt(x, z) + 0.2, z, 9, 2.5 * kind.scale, 0.7 * kind.scale, 2.2);
 }
 
 function pickTarget(e) {
@@ -271,6 +300,9 @@ function damageEnemy(e, dmg) {
   const k = e.kind, y = e.pos.y + k.h * k.scale;
   emit(e.pos.x, y, e.pos.z, k.color, 26 * k.scale, 7 * k.scale, 0.8);
   emit(e.pos.x, y, e.pos.z, WHITE, 6, 4, 0.3);
+  puff(e.pos.x, e.pos.y + 0.3, e.pos.z, 4 * k.scale, 2, 0.6 * k.scale, 1.6);
+  flash(e.pos.x, y + 0.5, e.pos.z, k.color, 60 * k.scale);
+  if (e.kindName === 'brute') addShake(0.5, e.pos);
   sfx.kill();
   const drops = e.kindName === 'brute' ? 5 : 1;
   for (let i = 0; i < drops; i++) dropOre(e.pos.x + rand(-1, 1) * (drops - 1) * 0.4, e.pos.z + rand(-1, 1) * (drops - 1) * 0.4, k.ore / drops);
@@ -348,7 +380,12 @@ function updateEnemies(dt) {
           if (s !== t) { e.target = s; e.think = 2.5; }
         }
       }
+      for (const b of boulders) {
+        const bx = e.pos.x - b.x, bz = e.pos.z - b.z, d = Math.hypot(bx, bz), min = e.r + b.r;
+        if (d < min && d > 1e-4) { e.pos.x += bx / d * (min - d); e.pos.z += bz / d * (min - d); }
+      }
       e.step += dt * e.speed * 2.4 / e.kind.scale;
+      if (Math.random() < dt * 2.5 * e.kind.scale) puff(e.pos.x, e.pos.y + 0.1, e.pos.z, 1, 0.6, 0.35 * e.kind.scale, 1.1, { alpha: 0.2 });
     }
 
     e.pos.y = heightAt(e.pos.x, e.pos.z);
@@ -438,6 +475,7 @@ function hurtPlayer(dmg) {
   if (S.screen !== 'playing') return;
   player.hp -= dmg;
   player.hurt = 0.5;
+  S.shake = Math.min(1, S.shake + 0.35 + dmg * 0.012);
   sfx.hurt();
   if (player.hp <= 0) { player.hp = 0; gameOver('suit'); }
 }
@@ -463,6 +501,9 @@ function shoot() {
   _a.set(player.pos.x + cy * 0.4 - sy * 1.25, player.pos.y + 1.32, player.pos.z - sy * 0.4 - cy * 1.25);
   fireTracer(_a, _b, AMBER, 0.07);
   emit(_a.x, _a.y, _a.z, AMBER, 3, 2.5, 0.12, 0);
+  flash(_a.x, _a.y, _a.z, AMBER, 90);
+  player.kick = Math.min(0.05, player.kick + 0.011);
+  S.shake = Math.min(1, S.shake + 0.035);
   sfx.shoot();
   if (hit) {
     emit(_b.x, _b.y, _b.z, hit.kind.color, 7, 5, 0.35);
@@ -472,8 +513,9 @@ function shoot() {
     ch.classList.add('hit');
     clearTimeout(shoot.timer);
     shoot.timer = setTimeout(() => ch.classList.remove('hit'), 90);
-  } else {
-    emit(_b.x, _b.y, _b.z, DUST, 5, 3, 0.4, 6);
+  } else if (bestT < 169) {
+    puff(_b.x, _b.y + 0.1, _b.z, 2, 1.2, 0.3, 0.9, { rise: 1.2 });
+    emit(_b.x, _b.y, _b.z, AMBER, 2, 3, 0.2);
   }
 }
 
@@ -485,7 +527,9 @@ function updatePlayer(dt) {
   let mz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + input.stickY;
   const len = Math.hypot(mx, mz);
   if (len > 1) { mx /= len; mz /= len; }
-  const speed = (keys.ShiftLeft || keys.ShiftRight) ? 9.5 : 6.2;
+  const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
+  const speed = sprint ? 9.5 : 6.2;
+  player.effort = lerp(player.effort, Math.max(sprint && len > 0.1 ? 1 : 0, 1 - player.hp / player.maxHp), dt * 0.6);
   const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
   player.pos.x += (-sy * mz + cy * mx) * speed * dt;
   player.pos.z += (-cy * mz - sy * mx) * speed * dt;
@@ -497,6 +541,10 @@ function updatePlayer(dt) {
     const d = footprint(player.pos.x, player.pos.z, s, _n);
     if (d < 0.5) { player.pos.x += _n.x * (0.5 - d); player.pos.z += _n.z * (0.5 - d); }
   }
+  for (const b of boulders) {
+    const bx = player.pos.x - b.x, bz = player.pos.z - b.z, d = Math.hypot(bx, bz), min = b.r + 0.45;
+    if (d < min && d > 1e-4) { player.pos.x += bx / d * (min - d); player.pos.z += bz / d * (min - d); }
+  }
 
   const ground = heightAt(player.pos.x, player.pos.z);
   if (player.grounded) {
@@ -505,7 +553,11 @@ function updatePlayer(dt) {
   } else {
     player.vy -= 11 * dt; // Mars-light gravity: jumps hang
     player.pos.y += player.vy * dt;
-    if (player.pos.y <= ground) { player.pos.y = ground; player.vy = 0; player.grounded = true; }
+    if (player.pos.y <= ground) {
+      player.pos.y = ground; player.vy = 0; player.grounded = true;
+      puff(player.pos.x, ground + 0.1, player.pos.z, 5, 1.8, 0.45, 1.4);
+      sfx.land();
+    }
   }
   input.jump = false;
 
@@ -529,17 +581,38 @@ function updatePlayer(dt) {
   input.firePressed = false;
 
   const moving = len > 0.1 && player.grounded;
-  if (moving) player.stride += dt * speed * 1.7;
+  if (moving) {
+    const before = Math.floor(player.stride / Math.PI);
+    player.stride += dt * speed * 1.7;
+    if (Math.floor(player.stride / Math.PI) !== before) {
+      // Each footfall lifts a little dust.
+      puff(player.pos.x, player.pos.y + 0.08, player.pos.z, 2, 0.7, 0.28, 1.1, { alpha: 0.24 });
+      sfx.step();
+    }
+  }
   const swing = moving ? Math.sin(player.stride) * 0.75 : 0;
   body.legs[0].rotation.x = lerp(body.legs[0].rotation.x, swing, 0.3);
   body.legs[1].rotation.x = lerp(body.legs[1].rotation.x, -swing, 0.3);
   body.leftArm.rotation.x = lerp(body.leftArm.rotation.x, -swing * 0.7, 0.3);
   body.group.position.set(player.pos.x, player.pos.y + (moving ? Math.abs(Math.sin(player.stride)) * 0.06 : 0), player.pos.z);
   body.group.rotation.y = player.yaw;
+  // The rifle arm follows where you are looking.
+  body.rightArm.rotation.x = 1.25 + player.pitch * 0.85;
+  body.gun.rotation.x = player.pitch * 0.9 + player.kick * 2;
+  body.gun.position.y = 1.3 + player.pitch * 0.42;
+  body.gun.position.z = -0.55 + Math.abs(player.pitch) * 0.12;
+  player.kick = Math.max(0, player.kick - dt * 0.22);
+}
+
+/** Jolt the camera. The further away the cause, the weaker the jolt. */
+function addShake(amount, at) {
+  const d = at ? Math.hypot(at.x - player.pos.x, at.z - player.pos.z) : 0;
+  S.shake = Math.min(1, S.shake + amount * clamp(1 - d / 45, 0, 1));
 }
 
 function updateCamera() {
-  const cp = Math.cos(player.pitch), sp = Math.sin(player.pitch), sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
+  const pitch = player.pitch + player.kick;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
   camDir.set(-sy * cp, sp, -cy * cp);
   const back = camera.aspect < 1 ? CAM_DIST * 1.35 : CAM_DIST;
   camPos.set(
@@ -551,12 +624,18 @@ function updateCamera() {
   if (camPos.y < floor) camPos.y = floor;
   camera.position.copy(camPos);
   camera.lookAt(_v.copy(camPos).add(camDir));
+  if (S.shake > 0.001 && !CALM) {
+    const k = S.shake * S.shake * 0.05;
+    camera.rotateX(Math.sin(S.time * 71) * k);
+    camera.rotateY(Math.sin(S.time * 53 + 1.7) * k);
+    camera.rotateZ(Math.sin(S.time * 47 + 4.1) * k * 0.6);
+  }
   headlamp.position.set(player.pos.x, player.pos.y + 1.9, player.pos.z);
   headlamp.target.position.set(player.pos.x - sy * 12, player.pos.y + 0.6 + sp * 8, player.pos.z - cy * 12);
   followLight(player.pos);
 }
 
-let orbit = 2.3;
+let orbit = 0.8; // starts with the setting sun behind the hub
 function orbitCamera(dt) {
   orbit += dt * 0.07;
   camera.position.set(Math.sin(orbit) * 21, 5.2, Math.cos(orbit) * 21);
@@ -600,7 +679,8 @@ function startDay() {
   const bonus = 15 + S.sol * 5;
   S.sol++;
   S.phase = 'day';
-  S.timer = 32;
+  S.timer = S.dayLen = 40;
+  S.dayFrom = S.dayT = 0;
   addOre(bonus);
   player.hp = Math.min(player.maxHp, player.hp + 35);
   for (const p of pickups) p.fly = true;
@@ -610,11 +690,15 @@ function startDay() {
 }
 
 function updatePhase(dt) {
+  S.shake = Math.max(0, S.shake - dt * 1.6);
   if (S.phase === 'day') {
     S.timer -= dt;
+    // The sun crosses the sky over the length of the build phase and touches the horizon as it ends.
+    S.dayT = lerp(S.dayFrom, 0.97, 1 - Math.max(0, S.timer) / S.dayLen);
     if (S.timer <= 0) startNight(false);
     return;
   }
+  S.dayT = Math.min(1, S.dayT + dt * 0.5); // starting the night early drops the sun fast
   S.spawnT -= dt;
   if (S.queue.length && S.spawnT <= 0 && enemies.length < MAX_ALIVE) {
     spawnEnemy(S.queue.shift());
@@ -652,8 +736,8 @@ function clearWorld() {
 
 function resetGame() {
   clearWorld();
-  Object.assign(S, { phase: 'day', sol: 1, timer: 50, ore: 100, kills: 0, built: 0, queue: [], spawnT: 0, time: 0 });
-  Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0 });
+  Object.assign(S, { phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, night: 0, ore: 100, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0 });
+  Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   player.pos.y = heightAt(3, -11);
   body.group.position.copy(player.pos);
@@ -986,9 +1070,18 @@ function frame(now) {
   }
   const wantNight = S.screen !== 'menu' && S.phase === 'night' ? 1 : 0;
   S.night += (wantNight - S.night) * Math.min(1, dt * 0.55);
-  applyEnv(S.night);
+  if (Math.abs(wantNight - S.night) < 0.004) S.night = wantNight;
+  // The title screen sits at sunset, when the Martian sky turns blue around the sun.
+  setEnvironment(S.screen === 'menu' ? 0.9 : S.dayT, S.night, clock);
+  pulseGlow(clock, S.night);
   updateEffects(dt, clock);
-  render();
+  updateMusic({
+    night: S.night,
+    threat: S.phase === 'night' ? clamp((enemies.length + S.queue.length * 0.3) / 14, 0, 1) : 0,
+    playing: S.screen === 'playing',
+    effort: player.effort,
+  });
+  render(clock);
 }
 
 resetGame();
