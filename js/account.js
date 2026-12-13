@@ -23,6 +23,22 @@ function writeLocal(key, value) {
 
 const int = (v, max) => (Number.isFinite(v) ? Math.max(0, Math.min(max, Math.floor(v))) : 0);
 
+/** The difficulty levels, easiest first. Bests and rankings are kept apart for each. */
+export const MODES = ['easy', 'medium', 'hard'];
+const asMode = (v, fallback) => (MODES.includes(v) ? v : fallback);
+const emptyBest = () => ({ easy: { sols: 0, kills: 0 }, medium: { sols: 0, kills: 0 }, hard: { sols: 0, kills: 0 } });
+
+/** Read stored bests. Records from before difficulty levels existed were set on the old, gentler rules: they count as easy. */
+function readBest(p) {
+  const out = emptyBest();
+  for (const m of MODES) {
+    const b = p && p.best && p.best[m];
+    if (b) out[m] = { sols: int(b.sols, 9999), kills: int(b.kills, 1e7) };
+  }
+  if (p && !p.best && int(p.bestSols, 9999) > out.easy.sols) out.easy = { sols: int(p.bestSols, 9999), kills: int(p.bestKills, 1e7) };
+  return out;
+}
+
 /** Normalise a callsign: A-Z, digits, space, dash and underscore, 3 to 16 characters. Returns '' if unusable. */
 export function cleanCallsign(raw) {
   const s = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16).trim();
@@ -37,8 +53,10 @@ export const account = {
   /** True once shared rankings can be read, even for a guest. */
   sharedBoard: false,
   callsign: '',
-  bestSols: 0,
-  bestKills: 0,
+  /** The difficulty last chosen on the title screen. */
+  difficulty: 'medium',
+  /** Best run on each difficulty: { easy: { sols, kills }, medium: ..., hard: ... }. */
+  best: emptyBest(),
   runs: 0,
   /** The saved run to continue, or null. */
   save: null,
@@ -60,14 +78,15 @@ export function onAccountChange(fn) { listeners.add(fn); }
   let legacy = 0;
   try { legacy = Number(localStorage.getItem(KEY.legacyBest)) || 0; } catch (e) { /* ignore */ }
   account.callsign = cleanCallsign(p.callsign) || 'PILOT-' + String(1000 + Math.floor(Math.random() * 9000));
-  account.bestSols = Math.max(int(p.bestSols, 9999), int(legacy, 9999));
-  account.bestKills = int(p.bestKills, 1e7);
+  account.difficulty = asMode(p.difficulty, 'medium');
+  account.best = readBest(p);
+  if (int(legacy, 9999) > account.best.easy.sols) account.best.easy = { sols: int(legacy, 9999), kills: 0 };
   account.runs = int(p.runs, 1e6);
   account.save = readLocal(KEY.save);
 }
 
 function profileBody() {
-  return { callsign: account.callsign, bestSols: account.bestSols, bestKills: account.bestKills, runs: account.runs, at: Date.now() };
+  return { callsign: account.callsign, difficulty: account.difficulty, best: account.best, runs: account.runs, at: Date.now() };
 }
 
 // ---------------------------------------------------------------- cloud writes
@@ -145,8 +164,8 @@ export async function initAccount() {
       if (profile.exists) {
         const p = profile.data() || {};
         account.callsign = cleanCallsign(p.callsign) || account.callsign;
-        account.bestSols = Math.max(account.bestSols, int(p.bestSols, 9999));
-        account.bestKills = Math.max(account.bestKills, int(p.bestKills, 1e7));
+        const theirs = readBest(p);
+        for (const m of MODES) if (better(theirs[m], account.best[m])) account.best[m] = theirs[m];
         account.runs = Math.max(account.runs, int(p.runs, 1e6));
       }
       if (save.exists) {
@@ -161,7 +180,7 @@ export async function initAccount() {
         account.save = null;
         writeLocal(KEY.save, null);
       }
-      if (row.exists) posted = postedAtLoad = row.data();
+      if (row.exists) posted = postedAtLoad = readRow(row.data());
       account.mode = 'cloud';
     } else {
       account.mode = 'guest';
@@ -192,6 +211,14 @@ export function setCallsign(raw) {
   return name;
 }
 
+/** Remember the difficulty chosen on the title screen. */
+export function setDifficulty(mode) {
+  if (!MODES.includes(mode) || mode === account.difficulty) return;
+  account.difficulty = mode;
+  writeLocal(KEY.profile, profileBody());
+  notify();
+}
+
 // ---------------------------------------------------------------- saved run
 
 /** Store the run to continue later. `state` must be plain JSON. */
@@ -216,58 +243,72 @@ export function clearSave() {
 const better = (a, b) => a.sols > b.sols || (a.sols === b.sols && a.kills > b.kills);
 const order = (a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0);
 
-/** Record a finished run: updates personal bests, this device's history, and the shared board. */
+/**
+ * A pilot's row on the board, in its current shape: { v: 2, name, at, easy?, medium?, hard? }, each level
+ * holding that level's best { sols, kills, built }. Rows written before levels existed become an easy record.
+ */
+function readRow(d) {
+  const out = { v: 2, name: cleanCallsign(d && d.name) || 'UNNAMED', at: Number(d && d.at) || 0 };
+  const take = (m, r) => { if (r && int(r.sols, 9999) > 0) out[m] = { sols: int(r.sols, 9999), kills: int(r.kills, 1e7), built: int(r.built, 1e5) }; };
+  if (d && d.v === 2) for (const m of MODES) take(m, d[m]);
+  else take('easy', d);
+  return out;
+}
+
+/** Record a finished run ({ mode, sols, kills, built }): updates personal bests, this device's history, and the shared board. */
 export function submitRun(run) {
-  const entry = { name: account.callsign, sols: int(run.sols, 9999), kills: int(run.kills, 1e7), built: int(run.built, 1e5), at: Date.now() };
+  const mode = asMode(run.mode, 'medium');
+  const entry = { name: account.callsign, mode, sols: int(run.sols, 9999), kills: int(run.kills, 1e7), built: int(run.built, 1e5), at: Date.now() };
   account.runs++;
-  if (better(entry, { sols: account.bestSols, kills: account.bestKills })) {
-    account.bestSols = entry.sols;
-    account.bestKills = entry.kills;
-  }
+  if (better(entry, account.best[mode])) account.best[mode] = { sols: entry.sols, kills: entry.kills };
   writeLocal(KEY.profile, profileBody());
   if (entry.sols > 0) {
     const history = (readLocal(KEY.runs) || []).filter((r) => r && typeof r === 'object');
     history.push(entry);
     history.sort(order);
-    writeLocal(KEY.runs, history.slice(0, 15));
+    writeLocal(KEY.runs, history.slice(0, 45));
   }
   if (account.mode === 'cloud' && account.canWrite) {
     cloudWrite(mine('profile'), profileBody());
     // A run that held no night does not go on the board.
-    if (entry.sols > 0 && (!posted || better(entry, { sols: int(posted.sols, 9999), kills: int(posted.kills, 1e7) }))) {
-      posted = entry;
-      cloudWrite('scores/' + uid, entry);
+    if (entry.sols > 0 && (!posted || !posted[mode] || better(entry, posted[mode]))) {
+      posted = { ...(posted || { v: 2 }), name: account.callsign, at: entry.at, [mode]: { sols: entry.sols, kills: entry.kills, built: entry.built } };
+      cloudWrite('scores/' + uid, posted);
     }
   }
   notify();
   return entry;
 }
 
-function tidyRow(id, d, me) {
-  return {
-    id, me,
-    name: cleanCallsign(d && d.name) || 'UNNAMED',
-    sols: int(d && d.sols, 9999), kills: int(d && d.kills, 1e7), built: int(d && d.built, 1e5),
-  };
+let boardRead = null, boardReadAt = 0;
+/** Everyone's rows. Read once and reused for a few seconds, so switching between levels does not ask again. */
+function readBoard() {
+  if (!boardRead || Date.now() - boardReadAt > 5000) {
+    boardReadAt = Date.now();
+    boardRead = withTimeout(db.collection('scores').limit(1000).get(), 10000);
+    boardRead.catch(() => { boardRead = null; });
+  }
+  return boardRead;
 }
 
 /**
- * The rankings: { scope, rows: [{ rank, name, sols, kills, built, me }], total }.
+ * The rankings for one difficulty: { scope, rows: [{ rank, name, sols, kills, built, me }], total }.
  * scope 'everyone' is one best run per signed-in pilot, the top 25 plus the viewer's own row if it sits lower;
  * scope 'device' is this browser's own run history.
  */
-export async function loadRankings() {
+export async function loadRankings(mode) {
+  mode = asMode(mode, 'medium');
+  const line = (id, name, r, me) => ({ id, me, name, sols: r.sols, kills: r.kills, built: int(r.built, 1e5) });
   if (db) {
     try {
-      const snap = await withTimeout(db.collection('scores').orderBy('sols', 'desc').limit(300).get(), 10000);
-      const rows = snap.docs.map((doc) => tidyRow(doc.id, doc.data(), doc.id === uid)).filter((r) => r.sols > 0);
-      // A run that just ended may not have reached the store yet: show it anyway.
-      if (uid && posted) {
-        const own = tidyRow(uid, posted, true);
-        const at = rows.findIndex((r) => r.me);
-        if (at < 0) rows.push(own);
-        else if (better(own, rows[at]) || own.name !== rows[at].name) rows[at] = own;
+      const snap = await readBoard();
+      const rows = [];
+      for (const doc of snap.docs) {
+        if (doc.id === uid) continue; // the viewer's own row comes from what this page holds, which may be newer
+        const row = readRow(doc.data());
+        if (row[mode]) rows.push(line(doc.id, row.name, row[mode], false));
       }
+      if (uid && posted && posted[mode]) rows.push(line(uid, cleanCallsign(posted.name) || 'UNNAMED', posted[mode], true));
       rows.sort(order);
       rows.forEach((r, i) => { r.rank = i + 1; });
       const top = rows.slice(0, 25);
@@ -276,7 +317,9 @@ export async function loadRankings() {
       return { scope: 'everyone', rows: top, total: rows.length };
     } catch (e) { /* fall through to this device's history */ }
   }
-  const history = (readLocal(KEY.runs) || []).map((r, i) => tidyRow('local-' + i, r, false)).filter((r) => r.sols > 0);
+  const history = (readLocal(KEY.runs) || [])
+    .filter((r) => r && typeof r === 'object' && asMode(r.mode, 'easy') === mode && int(r.sols, 9999) > 0)
+    .map((r, i) => line('local-' + i, cleanCallsign(r.name) || 'UNNAMED', { sols: int(r.sols, 9999), kills: int(r.kills, 1e7), built: r.built }, false));
   history.sort(order);
   history.forEach((r, i) => { r.rank = i + 1; });
   return { scope: 'device', rows: history.slice(0, 15), total: history.length };

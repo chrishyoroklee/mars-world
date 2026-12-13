@@ -8,7 +8,7 @@ import {
 } from './world.js';
 import { MAT, makePlayer, makeStructure, makeGhost, makeCreature, pulseGlow, pickupGeo, spitGeo, spitMat } from './models.js';
 import { initAudio, toggleMute, sfx, updateMusic, setListener } from './audio.js';
-import { account, initAccount, onAccountChange, setCallsign, putSave, clearSave, submitRun, loadRankings } from './account.js';
+import { account, MODES, initAccount, onAccountChange, setCallsign, setDifficulty, putSave, clearSave, submitRun, loadRankings } from './account.js';
 
 const $ = (id) => document.getElementById(id);
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -36,13 +36,32 @@ const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: re
 const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
 const TURRET_RANGE = 30;
-const MAX_ALIVE = 34;
+
+// What each difficulty changes. Creature health compounds every sol (`grow`), while each further turret,
+// drill or dome costs more than the last (`step`), so no base holds forever: the question is how long.
+const DIFFICULTY = {
+  easy: {
+    name: 'EASY', blurb: 'More ore, longer days, weaker creatures. A good first landing.',
+    ore: 130, firstDay: 55, day: 45, hp: 1, grow: 1.14, dmg: 1, dmgGrow: 0.04, speed: 1, count: 1, drop: 1, alive: 34,
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0,
+  },
+  medium: {
+    name: 'MEDIUM', blurb: 'The intended fight. Creatures toughen every sol, spitters hunt your turrets, and brutes shrug off half their fire.',
+    ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.17, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0,
+  },
+  hard: {
+    name: 'HARD', blurb: 'Less ore, shorter days, an extra front. Spitters outrange turrets and brutes barely feel them: you carry the fight.',
+    ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.2, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1,
+  },
+};
 const SENS = 0.0022;
 
 // ---------------------------------------------------------------- state
 
 const S = {
-  screen: 'menu', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
+  screen: 'menu', mode: 'medium', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
   kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0,
 };
 const player = {
@@ -197,7 +216,9 @@ function updateStructures(dt) {
           emit(_a.x, _a.y, _a.z, ICE, 2, 2, 0.15);
           flash(_a.x, _a.y, _a.z, ICE, 45);
           sfx.turret(s.pos.x, s.pos.z);
-          damageEnemy(best, 9);
+          // A brute's plating turns most of a turret round; the rifle goes through it.
+          if (best.kindName === 'brute') { damageEnemy(best, 9 * DIFFICULTY[S.mode].plating); sfx.clank(best.pos.x, best.pos.z); }
+          else damageEnemy(best, 9);
         }
       } else {
         s.head.rotation.y += dt * 0.4;
@@ -214,9 +235,17 @@ function selectBuild(type) {
   for (const t of BUILD_ORDER) ghosts[t].visible = false;
 }
 
+/** What the next structure of this type costs: each turret, drill or dome standing makes the next one dearer. */
+function costOf(type) {
+  const step = DIFFICULTY[S.mode].step[type] || 0;
+  let standing = 0;
+  if (step) for (const s of structures) if (!s.dead && s.type === type) standing++;
+  return STRUCT[type].cost + step * standing;
+}
+
 function placementProblem(type, x, z) {
   const def = STRUCT[type];
-  if (S.ore < def.cost) return 'NOT ENOUGH ORE';
+  if (S.ore < costOf(type)) return 'NOT ENOUGH ORE';
   if (Math.hypot(x, z) > BUILD_RADIUS) return 'TOO FAR FROM THE HUB';
   for (const s of structures) {
     if (Math.hypot(x - s.pos.x, z - s.pos.z) < def.r + s.r - 0.1) return 'TOO CLOSE TO ANOTHER STRUCTURE';
@@ -249,19 +278,24 @@ function updateGhost() {
   MAT.ghost.color.setHex(placeWhy ? 0xff5a45 : 0x7fe7ff);
 }
 
+/** Pay for a structure and raise it. The caller has already checked the spot with placementProblem. */
+function construct(type, x, z, yaw) {
+  S.ore -= costOf(type);
+  S.built++;
+  const s = addStructure(type, x, z, yaw);
+  emit(x, s.pos.y + 0.4, z, ICE, 24, 5, 0.6);
+  puff(x, s.pos.y + 0.2, z, 8, 3.5, 0.9, 1.8);
+  sfx.build(x, z, type);
+  saveSoon();
+  return s;
+}
+
 function tryPlace() {
   if (!buildSel) return;
   const g = ghosts[buildSel];
   if (placeWhy || !g.visible) { sfx.deny(); return; }
-  const def = STRUCT[buildSel];
-  S.ore -= def.cost;
-  S.built++;
-  addStructure(buildSel, g.position.x, g.position.z, g.rotation.y);
-  emit(g.position.x, g.position.y + 0.4, g.position.z, ICE, 24, 5, 0.6);
-  puff(g.position.x, g.position.y + 0.2, g.position.z, 8, 3.5, 0.9, 1.8);
-  sfx.build(g.position.x, g.position.z, buildSel);
-  if (buildSel !== 'wall' || S.ore < def.cost) selectBuild(buildSel);
-  saveSoon();
+  construct(buildSel, g.position.x, g.position.z, g.rotation.y);
+  if (buildSel !== 'wall' || S.ore < costOf(buildSel)) selectBuild(buildSel);
 }
 
 // ---------------------------------------------------------------- creatures
@@ -273,9 +307,12 @@ function spawnEnemy(kindName) {
   const x = Math.sin(bearing) * r, z = -Math.cos(bearing) * r;
   const { group, shell, legs } = makeCreature(kindName);
   scene.add(group);
-  const hp = kind.hp * (1 + 0.12 * (S.sol - 1));
+  const d = DIFFICULTY[S.mode], age = S.sol - 1;
+  const hp = kind.hp * d.hp * Math.pow(d.grow, age);
   enemies.push({
-    kindName, kind, group, shell, legs, hp, r: kind.r, speed: kind.speed * rand(0.9, 1.1),
+    kindName, kind, group, shell, legs, hp, r: kind.r,
+    speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * rand(0.9, 1.1),
+    dmg: kind.dmg * d.dmg * (1 + d.dmgGrow * age),
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: rand(0.5), flash: 0, rise: 0,
     step: rand(6), dead: false, facing: 0, call: rand(1.5, 6),
   });
@@ -289,6 +326,7 @@ function pickTarget(e) {
     if (s.dead) continue;
     let score = Math.max(0, Math.hypot(s.pos.x - e.pos.x, s.pos.z - e.pos.z) - s.r) * 1.15;
     if (s === hub) score *= 0.8;
+    if (e.kind.ranged && s.type === 'turret') score *= 0.55; // spitters go for the guns first
     if (score < bestScore) { bestScore = score; best = s; }
   }
   return best;
@@ -309,7 +347,7 @@ function damageEnemy(e, dmg) {
   if (e.kindName === 'brute') addShake(0.5, e.pos);
   sfx.kill(e.pos.x, e.pos.z, e.kindName);
   const drops = e.kindName === 'brute' ? 5 : 1;
-  for (let i = 0; i < drops; i++) dropOre(e.pos.x + rand(-1, 1) * (drops - 1) * 0.4, e.pos.z + rand(-1, 1) * (drops - 1) * 0.4, k.ore / drops);
+  for (let i = 0; i < drops; i++) dropOre(e.pos.x + rand(-1, 1) * (drops - 1) * 0.4, e.pos.z + rand(-1, 1) * (drops - 1) * 0.4, k.ore * DIFFICULTY[S.mode].drop / drops);
   scene.remove(e.group);
   e.shell.dispose();
 }
@@ -318,11 +356,11 @@ function strike(e) {
   const t = e.target;
   if (t === player) {
     sfx.bite(e.pos.x, e.pos.z);
-    hurtPlayer(e.kind.dmg);
+    hurtPlayer(e.dmg);
     emit(player.pos.x, player.pos.y + 1.2, player.pos.z, e.kind.color, 8, 4, 0.3);
   } else {
     sfx.maul(t.pos.x, t.pos.z, e.kindName === 'brute');
-    damageStructure(t, e.kind.dmg);
+    damageStructure(t, e.dmg);
   }
 }
 
@@ -335,7 +373,7 @@ function spit(e) {
   const mesh = new T.Mesh(spitGeo, spitMat);
   mesh.position.copy(_a);
   scene.add(mesh);
-  spits.push({ mesh, vel, life: 3.5, dmg: e.kind.dmg });
+  spits.push({ mesh, vel, life: 3.5, dmg: e.dmg });
   sfx.spit(e.pos.x, e.pos.z);
 }
 
@@ -358,7 +396,7 @@ function updateEnemies(dt) {
     const gap = t === player ? dist - 0.55 : footprint(e.pos.x, e.pos.z, t, _n);
 
     let moving = e.rise >= 1;
-    if (moving && e.kind.ranged && dist < e.kind.range) {
+    if (moving && e.kind.ranged && dist < DIFFICULTY[S.mode].spitRange) {
       moving = false;
       e.atk -= dt;
       if (e.atk <= 0) { e.atk = e.kind.every; spit(e); }
@@ -536,6 +574,10 @@ let alarmIn = 0; // seconds until the next low-suit warning tone
 function updatePlayer(dt) {
   player.yaw -= ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * 2.3 * dt;
   player.pitch = clamp(player.pitch + ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * 1.4 * dt, -1.05, 0.62);
+  if (freeLook && !locked && !isTouch) {
+    player.yaw -= edge.x * 2.4 * dt;
+    player.pitch = clamp(player.pitch - edge.y * 1.1 * dt, -1.05, 0.62);
+  }
 
   let mx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + input.stickX;
   let mz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + input.stickY;
@@ -668,19 +710,20 @@ function orbitCamera(dt) {
 // ---------------------------------------------------------------- day and night
 
 function planNight() {
-  const count = S.sol < 3 ? 1 : S.sol < 7 ? 2 : 3;
+  const count = (S.sol < 3 ? 1 : S.sol < 7 ? 2 : 3) + DIFFICULTY[S.mode].fronts;
   S.bearings = [];
   const first = Math.random() * Math.PI * 2;
   for (let i = 0; i < count; i++) S.bearings.push(first + i * (Math.PI * 2 / count) + rand(-0.5, 0.5));
 }
 
 function nightRoster(sol) {
+  const d = DIFFICULTY[S.mode];
   const list = [];
-  const crawlers = 4 + sol * 2 + Math.floor(sol * sol * 0.15);
+  const crawlers = Math.round((4 + sol * 2 + Math.floor(sol * sol * 0.15)) * d.count);
   for (let i = 0; i < crawlers; i++) list.push('crawler');
-  const spitters = sol >= 3 ? Math.floor((sol - 1) / 2) : 0;
+  const spitters = sol >= d.spitterFrom ? Math.ceil((sol - d.spitterFrom + 1) / 2 * d.count) : 0;
   for (let i = 0; i < spitters; i++) list.splice(Math.floor(Math.random() * list.length), 0, 'spitter');
-  const brutes = sol % 5 === 0 ? sol / 5 : 0;
+  const brutes = sol % d.bruteEvery === 0 ? sol / d.bruteEvery : 0;
   for (let i = 0; i < brutes; i++) list.push('brute');
   return list;
 }
@@ -700,7 +743,7 @@ function startDay() {
   const bonus = 15 + S.sol * 5;
   S.sol++;
   S.phase = 'day';
-  S.timer = S.dayLen = 40;
+  S.timer = S.dayLen = DIFFICULTY[S.mode].day;
   S.dayFrom = S.dayT = 0;
   addOre(bonus);
   player.hp = Math.min(player.maxHp, player.hp + 35);
@@ -722,9 +765,9 @@ function updatePhase(dt) {
   }
   S.dayT = Math.min(1, S.dayT + dt * 0.5); // starting the night early drops the sun fast
   S.spawnT -= dt;
-  if (S.queue.length && S.spawnT <= 0 && enemies.length < MAX_ALIVE) {
+  if (S.queue.length && S.spawnT <= 0 && enemies.length < DIFFICULTY[S.mode].alive) {
     spawnEnemy(S.queue.shift());
-    S.spawnT = Math.max(0.22, 1.1 - S.sol * 0.06) * rand(0.6, 1.3);
+    S.spawnT = Math.max(0.22, 1.1 - S.sol * 0.06) / DIFFICULTY[S.mode].count * rand(0.6, 1.3);
   }
   if (!S.queue.length && !enemies.length) startDay();
 }
@@ -736,7 +779,7 @@ const r2 = (n) => Math.round(n * 100) / 100;
 /** The run as plain data. Only taken by day, so a saved run always resumes in a build phase. */
 function snapshot() {
   return {
-    v: 1, sol: S.sol, ore: Math.floor(S.ore), timer: r2(Math.max(0, S.timer)), dayT: r2(S.dayT),
+    v: 1, mode: S.mode, sol: S.sol, ore: Math.floor(S.ore), timer: r2(Math.max(0, S.timer)), dayT: r2(S.dayT),
     kills: S.kills, built: S.built, bearings: S.bearings.map(r2),
     hp: Math.ceil(player.hp), px: r2(player.pos.x), pz: r2(player.pos.z), yaw: r2(player.yaw),
     structures: structures.filter((s) => !s.dead).map((s) => [s.type, r2(s.pos.x), r2(s.pos.z), r2(s.yaw), Math.ceil(s.hp)]),
@@ -770,6 +813,7 @@ function readSave(raw) {
   }
   if (hubs !== 1) return null;
   return {
+    mode: MODES.includes(raw.mode) ? raw.mode : 'easy', // runs saved before levels existed used the old, gentler rules
     sol: Math.floor(num(raw.sol, 1, 9999, 1)), ore: Math.floor(num(raw.ore, 0, 1e6, 0)),
     timer: num(raw.timer, 0, 60, 0), dayT: num(raw.dayT, 0, 1, 0),
     kills: Math.floor(num(raw.kills, 0, 1e7, 0)), built: Math.floor(num(raw.built, 0, 1e5, 0)),
@@ -818,7 +862,9 @@ function resetGame(save) {
   clearTimeout(saveTimer);
   saveTimer = 0;
   clearWorld();
-  Object.assign(S, { phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, night: 0, ore: 100, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0 });
+  S.mode = save ? save.mode : account.difficulty;
+  const d = DIFFICULTY[S.mode];
+  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0 });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   S.bearings = [];
@@ -849,12 +895,13 @@ function resetGame(save) {
 function startGame(save) {
   initAudio();
   resetGame(save || null);
+  goFullscreen();
   setScreen('playing');
   const contact = 'CONTACT ' + S.bearings.map(compassName).join(' · ');
   if (save) {
-    showBanner('SOL ' + pad2(S.sol), 'RUN RESTORED · ' + contact, '', 4);
+    showBanner('SOL ' + pad2(S.sol), DIFFICULTY[S.mode].name + ' · RUN RESTORED · ' + contact, '', 4);
   } else {
-    showBanner('SOL 01', 'BUILD BEFORE DUSK · ' + contact, '', 4);
+    showBanner('SOL 01', DIFFICULTY[S.mode].name + ' · BUILD BEFORE DUSK · ' + contact, '', 4);
     saveNow();
   }
   grabMouse();
@@ -872,12 +919,13 @@ function quitToMenu() {
 function gameOver(why) {
   if (S.screen === 'over') return;
   const held = S.sol - 1;
-  const record = held > account.bestSols || (held > 0 && held === account.bestSols && S.kills > account.bestKills);
+  const was = account.best[S.mode];
+  const record = held > was.sols || (held > 0 && held === was.sols && S.kills > was.kills);
   clearTimeout(saveTimer);
   saveTimer = 0;
   clearSave(); // the run is over: there is nothing to continue
-  submitRun({ sols: held, kills: S.kills, built: S.built });
-  const best = account.bestSols;
+  submitRun({ mode: S.mode, sols: held, kills: S.kills, built: S.built });
+  const best = account.best[S.mode].sols;
   $('over-title').textContent = why === 'hub' ? 'Outpost lost' : 'Suit breached';
   $('over-why').textContent = why === 'hub'
     ? 'The command hub went dark on night ' + S.sol + '. Next time, put barriers and turrets between it and the contact bearing.'
@@ -889,12 +937,15 @@ function gameOver(why) {
   setScreen('over');
   if (document.pointerLockElement) document.exitPointerLock();
   sfx.crash();
-  showRank(record ? 'NEW PERSONAL BEST' : '');
+  showRank(DIFFICULTY[S.mode].name + (record ? ' · NEW PERSONAL BEST' : ''));
 }
 
 // ---------------------------------------------------------------- pilot, saves and rankings on screen
 
 let heldSave = null; // the saved run, checked and ready to load
+const gradeButtons = [...document.querySelectorAll('#grade button')];
+const rankTabs = [...document.querySelectorAll('#ranks-tabs button')];
+let ranksMode = 'medium'; // which difficulty the rankings panel is showing
 let eraseArmedUntil = 0;
 
 function renderAccount() {
@@ -907,12 +958,15 @@ function renderAccount() {
     : synced ? 'SIGNED IN WITH CLAUDE · YOUR RUN AND BEST SCORE SAVE TO YOUR ACCOUNT, AND YOUR CALLSIGN SHOWS ON THE RANKINGS'
     : account.mode === 'cloud' ? 'SIGNED IN WITH VIEW ACCESS · YOUR RUN SAVES IN THIS BROWSER ONLY'
     : 'GUEST · YOUR RUN SAVES IN THIS BROWSER ONLY');
+  for (const el of gradeButtons) el.setAttribute('aria-pressed', String(el.dataset.mode === account.difficulty));
+  setText($('grade-note'), DIFFICULTY[account.difficulty].blurb);
+  const mine = account.best[account.difficulty].sols;
   $('acct-best').hidden = !account.runs;
-  setText($('acct-best'), account.runs ? 'BEST ' + pad2(account.bestSols) + ' SOLS · ' + account.runs + (account.runs === 1 ? ' RUN' : ' RUNS') : '');
+  setText($('acct-best'), account.runs ? 'YOUR BEST ON ' + DIFFICULTY[account.difficulty].name + ' · ' + (mine ? pad2(mine) + ' SOLS' : 'NONE YET') : '');
   heldSave = readSave(account.save);
   const go = $('btn-continue'), fresh = $('btn-start');
   go.hidden = !heldSave;
-  if (heldSave) setText(go, 'CONTINUE SOL ' + pad2(heldSave.sol));
+  if (heldSave) setText(go, 'CONTINUE SOL ' + pad2(heldSave.sol) + ' · ' + DIFFICULTY[heldSave.mode].name);
   fresh.classList.toggle('alt', !!heldSave);
   const armed = heldSave && performance.now() < eraseArmedUntil;
   setText(fresh, armed ? 'ERASE SAVED RUN? PRESS AGAIN' : heldSave ? 'NEW RUN' : 'DEPLOY TO SURFACE');
@@ -944,10 +998,10 @@ function showRank(note) {
   const ask = ++rankAsk;
   el.textContent = note;
   if (account.mode !== 'cloud' || !account.canWrite) return;
-  loadRankings().then(({ scope, rows, total }) => {
+  loadRankings(S.mode).then(({ scope, rows, total }) => {
     const own = rows.find((r) => r.me);
     if (ask !== rankAsk || scope !== 'everyone' || !own) return;
-    el.textContent = (note ? note + ' · ' : '') + 'RANK ' + pad2(own.rank) + ' OF ' + pad2(total);
+    el.textContent = note + ' · RANK ' + pad2(own.rank) + ' OF ' + pad2(total);
   });
 }
 
@@ -955,17 +1009,24 @@ function closeRanks() {
   $('ranks').hidden = true;
 }
 
+/** Open the rankings on one difficulty: the run just played, or the level picked on the title screen. */
 function openRanks() {
-  const ask = ++rankAsk;
   $('ranks').hidden = false;
+  $('btn-ranks-close').focus();
+  showRanks(S.screen === 'over' ? S.mode : account.difficulty);
+}
+
+function showRanks(mode) {
+  const ask = ++rankAsk;
+  ranksMode = mode;
+  for (const el of rankTabs) el.setAttribute('aria-pressed', String(el.dataset.mode === mode));
   $('ranks-rows').replaceChildren();
   $('ranks-scope').textContent = 'Reading the board…';
   $('ranks-you').textContent = '';
-  $('btn-ranks-close').focus();
-  loadRankings().then(({ scope, rows }) => {
+  loadRankings(mode).then(({ scope, rows }) => {
     if (ask !== rankAsk) return;
-    $('ranks-scope').textContent = !rows.length ? 'No runs on the board yet. Hold the outpost through one night to post the first.'
-      : scope === 'everyone' ? 'Every pilot’s best run: most sols held, then most kills.'
+    $('ranks-scope').textContent = !rows.length ? 'No ' + DIFFICULTY[mode].name.toLowerCase() + ' runs on the board yet. Hold the outpost through one night to post the first.'
+      : scope === 'everyone' ? 'Every pilot’s best ' + DIFFICULTY[mode].name.toLowerCase() + ' run: most sols held, then most kills.'
       : account.sharedBoard ? 'The shared board could not be reached. These are the runs from this browser.'
       : 'Runs from this browser. The shared board appears when the game is opened in Claude by a signed-in pilot.';
     const body = $('ranks-rows');
@@ -986,7 +1047,7 @@ function openRanks() {
       body.appendChild(tr);
     }
     const posts = account.mode === 'cloud' && account.canWrite;
-    $('ranks-you').textContent = (account.runs ? 'Your best: ' + account.bestSols + ' sols. ' : '')
+    $('ranks-you').textContent = (account.best[mode].sols ? 'Your best: ' + account.best[mode].sols + ' sols. ' : '')
       + (scope === 'everyone' && !posts ? 'You can read this board, but your access to this page does not let you post to it.' : '');
   });
 }
@@ -1004,19 +1065,65 @@ function lockFailed() {
   }
 }
 
-function grabMouse() {
-  if (isTouch || freeLook || locked) return;
+/** Capture the pointer so it cannot leave the view. `again` retries quietly after an earlier refusal. */
+function grabMouse(again) {
+  if (isTouch || locked || (freeLook && !again)) return;
   try {
     const p = canvas.requestPointerLock();
-    if (p && p.catch) p.catch(lockFailed);
-  } catch (e) { lockFailed(); }
+    if (p && p.catch) p.catch(again ? () => {} : lockFailed);
+  } catch (e) { if (!again) lockFailed(); }
 }
+
+const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+
+/** Fill the screen. Browsers only allow this from a click or key press, and may refuse: play carries on windowed. */
+function goFullscreen() {
+  if (isFullscreen()) return;
+  const el = document.documentElement;
+  const ask = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!ask) return;
+  try {
+    const p = ask.call(el, { navigationUI: 'hide' });
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* refused: stay windowed */ }
+}
+
+function leaveFullscreen() {
+  const exit = document.exitFullscreen || document.webkitExitFullscreen;
+  try {
+    const p = exit && isFullscreen() ? exit.call(document) : null;
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* nothing to leave */ }
+}
+
+function fullscreenChanged() {
+  if (isFullscreen()) {
+    // Some browsers only grant the pointer once the view fills the screen: ask again now.
+    if (S.screen === 'playing') grabMouse(true);
+  } else if (S.screen === 'playing') {
+    setScreen('paused'); // Resume goes back to full screen
+  }
+}
+document.addEventListener('fullscreenchange', fullscreenChanged);
+document.addEventListener('webkitfullscreenchange', fullscreenChanged);
+
+// Without a captured pointer the cursor can reach the side of the view and stop there. So the view keeps
+// turning while the cursor rests against an edge, or has slipped out past it, until it comes back.
+const edge = { x: 0, y: 0 };
+function readEdge(e) {
+  const nx = e.clientX / window.innerWidth, ny = e.clientY / window.innerHeight, zone = 0.07;
+  edge.x = nx < zone ? -Math.min(1, (zone - nx) / zone) : nx > 1 - zone ? Math.min(1, (nx - 1 + zone) / zone) : 0;
+  edge.y = ny < zone ? -Math.min(1, (zone - ny) / zone) : ny > 1 - zone ? Math.min(1, (ny - 1 + zone) / zone) : 0;
+}
+document.documentElement.addEventListener('mouseleave', readEdge);
 
 document.addEventListener('pointerlockerror', lockFailed);
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === canvas;
   if (locked) {
     everLocked = true;
+    freeLook = false;
+    edge.x = edge.y = 0;
     lockFails = 0;
     if (S.screen === 'paused') setScreen('playing');
   } else if (S.screen === 'playing' && !freeLook && !isTouch) {
@@ -1026,7 +1133,8 @@ document.addEventListener('pointerlockchange', () => {
 
 function resume() {
   if (S.screen !== 'paused') return;
-  if (isTouch || freeLook) setScreen('playing');
+  goFullscreen();
+  if (isTouch || freeLook) { setScreen('playing'); grabMouse(true); }
   else grabMouse();
   canvas.focus();
 }
@@ -1044,6 +1152,7 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   keys[e.code] = true;
   if (e.code === 'KeyM') toggleMute();
+  if (e.code === 'KeyF') { if (isFullscreen()) leaveFullscreen(); else goFullscreen(); return; }
   if (e.code === 'KeyP' || (e.code === 'Escape' && !locked && !buildSel)) {
     if (S.screen === 'playing') setScreen('paused');
     else if (S.screen === 'paused' && e.code === 'KeyP') resume();
@@ -1060,12 +1169,15 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('pagehide', saveNow);
 window.addEventListener('blur', () => {
+  edge.x = edge.y = 0;
   for (const k in keys) keys[k] = false;
   input.fire = false;
 });
 
 document.addEventListener('mousemove', (e) => {
   if (S.screen !== 'playing' || isTouch || !(locked || freeLook)) return;
+  if (locked) edge.x = edge.y = 0;
+  else readEdge(e);
   player.yaw -= e.movementX * SENS;
   player.pitch = clamp(player.pitch - e.movementY * SENS, -1.05, 0.62);
 });
@@ -1075,6 +1187,7 @@ canvas.addEventListener('mousedown', (e) => {
   if (e.button === 2) { if (buildSel) selectBuild(buildSel); return; }
   if (e.button !== 0) return;
   if (!locked && !freeLook) { grabMouse(); return; }
+  if (!locked) grabMouse(true); // the pointer was refused earlier: every click is another chance to capture it
   input.fire = true;
   input.firePressed = true;
 });
@@ -1146,6 +1259,12 @@ press('btn-quit', quitToMenu);
 press('btn-ranks', openRanks);
 press('btn-ranks-over', openRanks);
 press('btn-ranks-close', closeRanks);
+for (const el of gradeButtons) {
+  el.addEventListener('click', () => { el.blur(); initAudio(); sfx.select(); setDifficulty(el.dataset.mode); renderAccount(); });
+}
+for (const el of rankTabs) {
+  el.addEventListener('click', () => { initAudio(); sfx.select(); showRanks(el.dataset.mode); });
+}
 $('callsign').addEventListener('change', commitCallsign);
 $('callsign').addEventListener('input', () => { $('callsign-note').hidden = true; });
 press('start-night', () => { startNight(true); canvas.focus(); });
@@ -1171,7 +1290,7 @@ const ui = {
 function updateHud(dt) {
   setText(ui.sol, 'SOL ' + pad2(S.sol));
   const night = S.phase === 'night';
-  setText(ui.phase, night ? 'NIGHT · DEFEND' : 'DAYLIGHT · BUILD');
+  setText(ui.phase, (night ? 'NIGHT · DEFEND · ' : 'DAYLIGHT · BUILD · ') + DIFFICULTY[S.mode].name);
   ui.phase.classList.toggle('night', night);
   if (night) setText(ui.timer, 'HOSTILES ' + pad2(S.queue.length + enemies.length));
   else setText(ui.timer, 'DUSK IN 00:' + pad2(Math.max(0, Math.ceil(S.timer))));
@@ -1191,13 +1310,15 @@ function updateHud(dt) {
   for (const el of ui.slots) {
     const type = el.dataset.type;
     el.classList.toggle('sel', buildSel === type);
-    el.classList.toggle('poor', S.ore < STRUCT[type].cost);
+    const cost = costOf(type);
+    setText(el.children[1], String(cost)); // the price climbs with each one standing
+    el.classList.toggle('poor', S.ore < cost);
   }
   ui.crosshair.classList.toggle('build', !!buildSel);
   let hint = '';
   if (buildSel) hint = placeWhy || (isTouch ? 'FIRE TO PLACE · TAP THE SLOT AGAIN TO CANCEL' : 'CLICK TO PLACE · R ROTATE · Q CANCEL');
   else if (S.sol === 1 && !night && S.built === 0) hint = isTouch ? 'TAP A STRUCTURE BELOW, THEN FIRE TO PLACE IT' : 'PRESS 1 TO 4 TO PICK A STRUCTURE, THEN CLICK TO PLACE IT';
-  else if (freeLook && !isTouch && S.time < 20) hint = 'MOVE THE MOUSE OR USE ARROW KEYS TO LOOK';
+  else if (freeLook && !isTouch && S.time < 20) hint = 'MOVE THE MOUSE TO LOOK · HOLD IT AT THE SIDE TO KEEP TURNING · CLICK TO CAPTURE IT';
   setText(ui.hint, hint);
 
   const low = sf < 0.3 ? 0.35 + 0.2 * Math.sin(S.time * 6) : 0;
@@ -1323,4 +1444,4 @@ initAccount();
 requestAnimationFrame(frame);
 
 // Handy when testing from the browser console.
-window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, hurtPlayer, tick: update, account, saveNow };
+window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, damageEnemy, hurtPlayer, tick: update, account, saveNow, costOf, placementProblem, construct };

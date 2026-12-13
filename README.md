@@ -27,9 +27,33 @@ Then open http://localhost:8080 in a browser.
 | R / Q | Rotate / cancel placement |
 | Shift / Space | Sprint / jump |
 | Enter | Start the night early (pays a small ore bonus) |
-| Esc / M | Pause / mute |
+| Esc / M / F | Pause / mute / full screen |
+
+Starting or resuming a run fills the screen and captures the pointer, so the cursor cannot leave the view.
+Where a browser refuses to capture it, the view keeps turning while the cursor rests against a side, and every click asks again.
 
 On a phone or tablet: left thumb walks, right thumb looks, and the on-screen buttons fire, jump and build.
+
+## Difficulty
+
+Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each level has its own bests and rankings.
+
+| | Easy | Medium | Hard |
+| --- | --- | --- | --- |
+| Starting ore | 130 | 100 | 90 |
+| Build time per day | 45 s | 40 s | 35 s |
+| Creature health | ×1, +14% a sol | ×1.2, +17% a sol | ×1.4, +20% a sol |
+| Creature damage | ×1 | ×1.2 | ×1.45 |
+| Wave size | ×1 | ×1.15 | ×1.3 |
+| Each extra turret costs | +15 | +20 | +25 |
+| Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
+| Turret damage to brutes | 60% | 50% | 35% |
+| Brutes arrive | every 5th sol | every 4th | every 3rd |
+| Attack fronts | up to 3 | up to 3 | up to 4 |
+
+No base holds forever: creature health compounds each sol while every further turret, drill and dome costs more
+than the last. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
+The numbers live in `DIFFICULTY` at the top of `js/main.js`.
 
 ## Pilots, saved runs and rankings
 
@@ -37,7 +61,7 @@ On a phone or tablet: left thumb walks, right thumb looks, and the on-screen but
 - **Saved runs.** The run saves itself at every dawn and dusk, shortly after you place a structure, and when you pause by day.
   The title screen then offers to continue it. Nights are not saved part-way: leaving during a night brings you back to that dusk.
   When the run ends, the save is cleared and the result is recorded.
-- **Rankings.** One best run per pilot, ordered by sols held and then kills.
+- **Rankings.** One best run per pilot on each difficulty, ordered by sols held and then kills.
 
 Where this is kept depends on where the game runs (`js/account.js`):
 
