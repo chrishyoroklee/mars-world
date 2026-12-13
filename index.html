@@ -28,6 +28,7 @@ html,body{height:100%;overflow:hidden;background:var(--void);color:var(--bone);f
   -webkit-user-select:none;user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
 #scene{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
 body.playing #scene{cursor:none}
+body.agent.playing #scene{cursor:crosshair}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 
@@ -149,6 +150,12 @@ h1 em{font-style:normal;color:var(--alarm)}
 #keys dt{color:var(--amber);font-weight:600;white-space:nowrap}
 #keys dd{color:var(--bone)}
 #menu-error{color:var(--alarm);line-height:1.6}
+#agent-note{color:var(--ice);line-height:1.6}
+#agent-panel{position:absolute;left:16px;top:50%;transform:translateY(-50%);max-width:min(420px,44vw);display:flex;flex-direction:column;gap:5px;
+  padding:10px 12px;font-size:10px;letter-spacing:.06em;line-height:1.5;color:var(--bone)}
+#agent-run{color:var(--ice);font-weight:600}
+#agent-last{color:var(--amber)}
+#agent-keys{color:var(--dim)}
 
 #pause,#over{align-items:center;justify-content:center;background:rgba(18,9,7,.72)}
 #over-rank{color:var(--ice);font-weight:600;letter-spacing:.12em;font-size:11px}
@@ -220,6 +227,13 @@ h1 em{font-style:normal;color:var(--alarm)}
     <div class="vital"><span>HUB</span><div class="bar"><i id="hub-fill"></i></div><span class="num" id="hub-num">600</span></div>
   </div>
 
+  <div id="agent-panel" class="plate" role="status" hidden>
+    <div id="agent-run"></div>
+    <div id="agent-self"></div>
+    <div id="agent-near"></div>
+    <div id="agent-last"></div>
+    <div id="agent-keys">TIME MOVES ONLY WHEN YOU ACT · W A S D STEP (SHIFT RUNS) · ARROWS TURN 15° · CLICK A CREATURE OR SPOT: TURN TO IT AND FIRE · SHIFT+CLICK: LOOK ONLY · 1-4 THEN CLICK GROUND: BUILD · ENTER: START NIGHT · PERIOD: WAIT</div>
+  </div>
   <div id="hint"></div>
   <div id="buildbar">
     <button class="slot" type="button" data-type="drill"><span class="key">1</span><span class="cost">60</span><span class="name">DRILL</span><span class="what">+3 ore per 4 s</span></button>
@@ -242,6 +256,7 @@ h1 em{font-style:normal;color:var(--alarm)}
     <h1>Red <em>Foot</em>hold</h1>
     <p>One hub, one rifle, a little ore. Build drills, turrets and barriers while the sun is up. Something under the regolith wakes at dusk and comes for the lights. Hold the outpost for as many sols as you can.</p>
     <p id="menu-error" hidden>This browser could not start WebGL, so the game cannot draw. Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.</p>
+    <p id="agent-note" hidden>Agent step mode. Time moves only when you act: each key press or click is one short step, so there is no rush. The run is not saved or ranked. Pick a difficulty, then deploy.</p>
     <div id="deck">
     <div id="pilot" class="plate">
       <label for="callsign">CALLSIGN</label>

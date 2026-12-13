@@ -6,7 +6,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { clamp, lerp, smooth, fbm, rand } from './util.js';
+import { clamp, lerp, smooth, fbm, rand, seeded } from './util.js';
 
 export const canvas = document.getElementById('scene');
 
@@ -277,23 +277,26 @@ export const boulders = [];
     return geo;
   });
 
+  // The rocks are scattered from a fixed seed: the same Mars on every visit, so a boulder is where it was.
+  const rnd = seeded(20350);
+  const rr = (a, b) => a + rnd() * (b - a);
   const PER = 240;
   const m = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler(), s = new T.Vector3(), v = new T.Vector3(), col = new T.Color();
   for (const geo of shapes) {
     const mesh = new T.InstancedMesh(geo, rockMat, PER);
     for (let i = 0; i < PER; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 13 + Math.pow(Math.random(), 0.7) * 260;
+      const a = rnd() * Math.PI * 2;
+      const r = 13 + Math.pow(rnd(), 0.7) * 260;
       const x = Math.cos(a) * r, z = Math.sin(a) * r;
-      const big = Math.random() < 0.07 && r > 34;
-      const k = big ? rand(1.3, 3.0) : Math.random() < 0.3 ? rand(0.5, 1.1) : rand(0.14, 0.5);
-      s.set(k * rand(0.75, 1.3), k * rand(0.6, 1.1), k * rand(0.75, 1.3));
-      e.set(rand(-0.3, 0.3), rand(0, 6.28), rand(-0.3, 0.3));
+      const big = rnd() < 0.07 && r > 34;
+      const k = big ? rr(1.3, 3.0) : rnd() < 0.3 ? rr(0.5, 1.1) : rr(0.14, 0.5);
+      s.set(k * rr(0.75, 1.3), k * rr(0.6, 1.1), k * rr(0.75, 1.3));
+      e.set(rr(-0.3, 0.3), rr(0, 6.28), rr(-0.3, 0.3));
       q.setFromEuler(e);
       v.set(x, heightAt(x, z) - s.y * 0.08, z);
       m.compose(v, q, s);
       mesh.setMatrixAt(i, m);
-      const shade = rand(0.6, 1.15), dusty = Math.random() < 0.3 ? 0.35 : 0;
+      const shade = rr(0.6, 1.15), dusty = rnd() < 0.3 ? 0.35 : 0;
       col.setRGB(lerp(0.46, 0.8, dusty) * shade, lerp(0.25, 0.42, dusty) * shade, lerp(0.18, 0.25, dusty) * shade);
       mesh.setColorAt(i, col);
       if (big && r < WORLD_RADIUS + 8) boulders.push({ x, z, r: Math.min(s.x, s.z) * 0.78 });
@@ -307,15 +310,15 @@ export const boulders = [];
   const PEBBLES = 2600;
   const pebbles = new T.InstancedMesh(pebbleGeo, new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), PEBBLES);
   for (let i = 0; i < PEBBLES; i++) {
-    const a = Math.random() * Math.PI * 2, r = 6 + Math.pow(Math.random(), 0.8) * 170;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r, k = rand(0.03, 0.12);
-    s.set(k * rand(0.7, 1.4), k * rand(0.5, 0.9), k * rand(0.7, 1.4));
-    e.set(rand(0, 6.28), rand(0, 6.28), 0);
+    const a = rnd() * Math.PI * 2, r = 6 + Math.pow(rnd(), 0.8) * 170;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r, k = rr(0.03, 0.12);
+    s.set(k * rr(0.7, 1.4), k * rr(0.5, 0.9), k * rr(0.7, 1.4));
+    e.set(rr(0, 6.28), rr(0, 6.28), 0);
     q.setFromEuler(e);
     v.set(x, heightAt(x, z) + s.y * 0.3, z);
     m.compose(v, q, s);
     pebbles.setMatrixAt(i, m);
-    const shade = rand(0.5, 1.1);
+    const shade = rr(0.5, 1.1);
     col.setRGB(0.42 * shade, 0.23 * shade, 0.17 * shade);
     pebbles.setColorAt(i, col);
   }

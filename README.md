@@ -74,6 +74,113 @@ Where this is kept depends on where the game runs (`js/account.js`):
 Scores are sent by the browser, so the board suits friends rather than a contested competition.
 A public sign-up with accounts for anyone needs a hosted backend; `js/account.js` is the one file that would gain it.
 
+## Playing it with an agent
+
+The game doubles as an environment. There are two ways in, and in both of them **time only moves when the agent acts**,
+nothing is saved, and nothing is posted to the rankings.
+
+### 1. From a script: `window.RedFoothold`
+
+Any page with the game open carries this object. Drive it from the browser console, Playwright, Puppeteer or Selenium.
+
+```js
+const R = window.RedFoothold;
+let obs = R.reset({ difficulty: 'medium', seed: 7 });          // start a run
+let { observation, reward, done, info } = R.step({ startNight: true });
+({ observation, reward, done, info } = R.step({ aim: observation.enemies[0]?.id, fire: true, ticks: 6 }));
+```
+
+| Call | What it does |
+| --- | --- |
+| `spec()` | The fixed rules: tick length, structure and creature stats, the difficulty table, boulder positions, the action list |
+| `reset({ difficulty, seed, render })` | Starts a run and returns the first observation. `render: false` skips drawing between steps |
+| `step(action)` | Holds one action for `ticks` ticks (30 ticks = 1 s, default 6) and returns `{ observation, reward, done, info }` |
+| `observe()` | The current observation, without advancing |
+| `screenshot()` | The 3D view of the current state as a JPEG data URL |
+| `frame()` | A promise that resolves once the current state is on screen, for anything that captures the page |
+| `close()` | Ends the run and goes back to the title screen |
+
+**Same seed, same actions, same run.** Everything that decides a run (where creatures surface, their speed, when they
+strike) draws from the seed, and the rocks never move. Dust and sparks are not seeded, because they change nothing.
+
+**Coordinates.** `x` runs east and `z` runs south, so north is `-z`. The hub is at the origin. Headings and bearings are
+radians, clockwise from north. Distances are metres.
+
+**An action** is an object. Every field is optional, and they combine:
+
+| Field | Meaning |
+| --- | --- |
+| `move: [right, forward]` | Walk, each from -1 to 1, relative to where the pilot faces |
+| `moveTo: [x, z]` | Walk toward a spot and stop on it |
+| `sprint`, `jump` | `true` to run, `true` to jump |
+| `turn`, `tilt` | Radians to turn right, radians to look up (negative for left and down) |
+| `face`, `pitch` | Absolute heading, absolute look angle (-1.05 to 0.62) |
+| `aim` | A creature's `id`, `[x, z]` or `[x, y, z]`: the crosshair stays on it for the whole step |
+| `fire` | `true` to hold the trigger (7.5 shots a second, 12 damage each) |
+| `build: { type, x, z, yaw }` | Put up a `drill`, `turret`, `wall` or `dome` within 18 m of the pilot. `info.build` says whether it worked, and why not |
+| `startNight` | `true` to end the day now. The seconds left are banked as ore |
+| `ticks` | How long to hold the action, 1 to 600 |
+
+**An observation** holds `tick`, `time`, `seed`, `difficulty`, `done`, `result` (`'hub'` or `'suit'` once it is over),
+`sol`, `phase` (`'day'` or `'night'`), `duskIn`, `hostilesLeft`, `ore`, `kills`, `built`, `contacts` (the bearings the
+next wave comes from), `costs` (what each structure costs right now), and:
+
+- `player`: `x y z heading pitch hp maxHp grounded canFire`
+- `hub`: `hp maxHp`
+- `structures[]`: `id type x z yaw hp maxHp ready`
+- `enemies[]`: `id kind x y z hp maxHp distance bearing emerged inSight target`. `inSight` is true when a shot aimed
+  at it now would land: no ground and none of your own structures in the way
+- `pickups[]`: `x z value` (ore left by the dead; walk over it)
+- `spits[]`: `x y z vx vy vz` (spitter shots in the air)
+
+**Reward** is a suggestion: `kills + 20 per night held - 0.05 per hub point lost - 0.05 per suit point lost - 25 when
+the run ends`. The parts are in `info` (`kills`, `nightsHeld`, `hubDamage`, `suitDamage`, `shots`, `hits`,
+`shotsBlocked`, `oreDelta`, `structuresLost`), so you can build your own.
+
+Two ready-made drivers are in `agents/`:
+
+- `agents/example.mjs`: a small scripted pilot in Node with Playwright. It builds by day and shoots by night, and in
+  testing held 13 sols on Easy, 7 to 9 on Medium and 1 to 5 on Hard, at roughly 35 times real speed.
+
+  ```bash
+  node agents/example.mjs http://localhost:8080/ medium 7
+  ```
+
+- `agents/red_foothold_env.py`: a Python class with the Gymnasium shape, `reset(seed)` and
+  `step(action) -> (observation, reward, terminated, truncated, info)`, over plain dicts.
+
+  ```bash
+  python3 agents/red_foothold_env.py http://localhost:8080/
+  ```
+
+### 2. From the screen: step mode
+
+For an agent that looks at screenshots and uses the keyboard and mouse, add `#agent` to the address
+(`#agent-123` fixes the seed to 123):
+
+```
+http://localhost:8080/#agent
+```
+
+Pick a difficulty and press **Deploy in step mode**. The view never goes full screen and never captures the pointer,
+and the picture holds still until the next action. A panel on the left gives the pilot's position and heading, the
+three nearest creatures with their distance and how far left or right they are, and what the last action did.
+
+| Input | One step |
+| --- | --- |
+| W A S D | Walk for 0.2 s (hold Shift to run) |
+| Arrow keys | Turn 15° left or right, look 7.5° up or down |
+| Click a creature or a spot | Turn to it and fire for 0.2 s |
+| Shift + click | Turn to it without firing |
+| 1 2 3 4, then click the ground | Place that structure there (R rotates, Q or right click cancels) |
+| Space | Jump |
+| Enter | Start the night |
+| Period | Wait 0.5 s |
+| P | Pause, for the way back to the menu |
+
+Holding a key repeats the step. A script and step mode are the same machinery, so `window.RedFoothold.observe()` works
+here too.
+
 ## Layout
 
 | Path | What it holds |
@@ -84,6 +191,7 @@ A public sign-up with accounts for anyone needs a hosted backend; `js/account.js
 | `js/models.js` | Astronaut, structures and creatures, built from primitives |
 | `js/audio.js` | Synthesised sound: layered, positioned effects for weapons, creatures, construction and the suit; the ambient score; wind and breathing |
 | `js/account.js` | Callsign, saved run, personal bests and rankings, with a Claude-account store and a browser-only fallback |
-| `js/util.js` | Math helpers and terrain noise |
+| `js/util.js` | Math helpers, terrain noise and the seeded dice |
+| `agents/` | An example scripted pilot (Node) and a Python environment class, both driving `window.RedFoothold` |
 
 Three.js 0.187.0 and its bloom pass load from the jsDelivr CDN through the import map in `index.html`, so the game needs a network connection.

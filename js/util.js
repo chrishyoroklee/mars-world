@@ -6,7 +6,29 @@ export const smooth = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 };
+/** Looks only: dust, sparks, wobble. Never decides anything in the game. */
 export const rand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+
+/** A small seeded generator (mulberry32): the same seed always gives the same numbers. */
+export function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Everything that decides how a run goes (where creatures surface, how fast each one is, when it attacks)
+// draws from this one source, so a run started from a seed plays out the same way every time.
+let roll = Math.random;
+/** Fix the game's dice to a seed, or pass null to go back to chance. */
+export function seedGame(seed) { roll = seed == null ? Math.random : seeded(seed); }
+/** A game-deciding number in 0..1. */
+export const chance = () => roll();
+/** Like rand, but for anything that changes how the run goes. */
+export const grand = (a = 1, b) => (b === undefined ? roll() * a : a + roll() * (b - a));
 
 export function lerpAngle(a, b, t) {
   let d = (b - a) % (Math.PI * 2);

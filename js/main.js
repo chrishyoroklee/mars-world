@@ -1,7 +1,7 @@
 // Red Foothold: game rules, input, HUD and the frame loop.
 
 import * as T from 'three';
-import { clamp, lerp, rand, lerpAngle, raySphere, compassName } from './util.js';
+import { clamp, lerp, rand, grand, chance, seedGame, lerpAngle, raySphere, compassName } from './util.js';
 import {
   canvas, scene, camera, heightAt, rayTerrain, WORLD_RADIUS, boulders, setEnvironment, followLight, headlamp,
   emit, puff, flash, fireTracer, updateEffects, watchFrameRate, render,
@@ -36,6 +36,7 @@ const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: re
 const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
 const TURRET_RANGE = 30;
+const BUILD_REACH = 18; // how far from the pilot a structure can be placed
 
 // What each difficulty changes. Creature health compounds every sol (`grow`), while each further turret,
 // drill or dome costs more than the last (`step`), so no base holds forever: the question is how long.
@@ -62,7 +63,7 @@ const SENS = 0.0022;
 
 const S = {
   screen: 'menu', mode: 'medium', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
-  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0,
+  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0,
 };
 const player = {
   pos: new T.Vector3(3, 0, -11), yaw: 0.25, pitch: -0.12, vy: 0, grounded: true,
@@ -76,6 +77,14 @@ let hub = null;
 let buildSel = null;
 let ghostTurn = 0;
 let placeWhy = '';
+let uid = 0; // every structure and creature in a run gets a number an agent can refer to
+
+// Agent play. `#agent` (or `#agent-123` for a fixed seed) in the address opens the game in step mode for an agent
+// that looks at the screen and presses keys; window.RedFoothold drives the same thing from a script.
+// While `agent` is set, time only moves when the agent acts, and nothing is saved or ranked.
+const AGENT_HASH = /^#agent(?:[-=:](\d{1,9}))?$/.exec(location.hash);
+const TICK = 1 / 30;
+let agent = null; // { seed, ui, draw, tick, pending, result, note }
 
 const camPos = new T.Vector3();
 const camDir = new T.Vector3(0, 0, -1);
@@ -107,7 +116,7 @@ function addStructure(type, x, z, yaw) {
   bar.visible = false;
   mesh.add(bar);
   const s = {
-    type, def, mesh, bar, yaw, pos, r: def.r, hp: def.hp, maxHp: def.hp, dead: false, t: 0, cool: rand(0.4),
+    id: ++uid, type, def, mesh, bar, yaw, pos, r: def.r, hp: def.hp, maxHp: def.hp, dead: false, t: 0, cool: grand(0.4),
     rise: type === 'hub' ? 1 : 0, smoke: 0,
     head: mesh.getObjectByName('head'), bit: mesh.getObjectByName('bit'), beacon: mesh.getObjectByName('beacon'),
   };
@@ -144,6 +153,7 @@ function damageStructure(s, dmg) {
   emit(s.pos.x + rand(-1, 1), s.pos.y + s.def.h * 0.5, s.pos.z + rand(-1, 1), AMBER, 5, 4, 0.4);
   if (s.hp > 0) return;
   s.dead = true;
+  S.lost++;
   scene.remove(s.mesh);
   s.bar.material.dispose();
   emit(s.pos.x, s.pos.y + 1.2, s.pos.z, AMBER, 60, 11, 1.1);
@@ -260,16 +270,16 @@ function placementProblem(type, x, z) {
 }
 
 function updateGhost() {
-  if (!buildSel) return;
+  if (!buildSel || agent) return; // an agent places by naming or clicking a spot, with no preview
   const def = STRUCT[buildSel];
   const g = ghosts[buildSel];
   const t = rayTerrain(camPos, camDir, 70);
   let x, z;
   if (t > 0) { x = camPos.x + camDir.x * t; z = camPos.z + camDir.z * t; }
-  else { x = player.pos.x - Math.sin(player.yaw) * 18; z = player.pos.z - Math.cos(player.yaw) * 18; }
+  else { x = player.pos.x - Math.sin(player.yaw) * BUILD_REACH; z = player.pos.z - Math.cos(player.yaw) * BUILD_REACH; }
   let dx = x - player.pos.x, dz = z - player.pos.z, d = Math.hypot(dx, dz);
   if (d < 1e-3) { dx = -Math.sin(player.yaw); dz = -Math.cos(player.yaw); d = 1; }
-  const k = clamp(d, def.r + 1.4, 18) / d;
+  const k = clamp(d, def.r + 1.4, BUILD_REACH) / d;
   x = player.pos.x + dx * k; z = player.pos.z + dz * k;
   g.position.set(x, heightAt(x, z), z);
   g.rotation.y = buildSel === 'turret' ? 0 : player.yaw + ghostTurn;
@@ -302,18 +312,18 @@ function tryPlace() {
 
 function spawnEnemy(kindName) {
   const kind = KIND[kindName];
-  const bearing = S.bearings[Math.floor(Math.random() * S.bearings.length)] + rand(-0.32, 0.32);
-  const r = rand(72, 92);
+  const bearing = S.bearings[Math.floor(chance() * S.bearings.length)] + grand(-0.32, 0.32);
+  const r = grand(72, 92);
   const x = Math.sin(bearing) * r, z = -Math.cos(bearing) * r;
   const { group, shell, legs } = makeCreature(kindName);
   scene.add(group);
   const d = DIFFICULTY[S.mode], age = S.sol - 1;
   const hp = kind.hp * d.hp * Math.pow(d.grow, age);
   enemies.push({
-    kindName, kind, group, shell, legs, hp, r: kind.r,
-    speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * rand(0.9, 1.1),
+    id: ++uid, kindName, kind, group, shell, legs, hp, maxHp: hp, r: kind.r,
+    speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * grand(0.9, 1.1),
     dmg: kind.dmg * d.dmg * (1 + d.dmgGrow * age),
-    pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: rand(0.5), flash: 0, rise: 0,
+    pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: grand(0.5), flash: 0, rise: 0,
     step: rand(6), dead: false, facing: 0, call: rand(1.5, 6),
   });
   sfx.emerge(x, z, kindName);
@@ -347,7 +357,7 @@ function damageEnemy(e, dmg) {
   if (e.kindName === 'brute') addShake(0.5, e.pos);
   sfx.kill(e.pos.x, e.pos.z, e.kindName);
   const drops = e.kindName === 'brute' ? 5 : 1;
-  for (let i = 0; i < drops; i++) dropOre(e.pos.x + rand(-1, 1) * (drops - 1) * 0.4, e.pos.z + rand(-1, 1) * (drops - 1) * 0.4, k.ore * DIFFICULTY[S.mode].drop / drops);
+  for (let i = 0; i < drops; i++) dropOre(e.pos.x + grand(-1, 1) * (drops - 1) * 0.4, e.pos.z + grand(-1, 1) * (drops - 1) * 0.4, k.ore * DIFFICULTY[S.mode].drop / drops);
   scene.remove(e.group);
   e.shell.dispose();
 }
@@ -387,7 +397,7 @@ function updateEnemies(dt) {
     e.think -= dt;
     if (e.think <= 0 || !e.target || e.target.dead) {
       e.target = pickTarget(e);
-      e.think = rand(0.5, 0.9);
+      e.think = grand(0.5, 0.9);
     }
     const t = e.target, tp = t.pos;
     let dx = tp.x - e.pos.x, dz = tp.z - e.pos.z;
@@ -532,6 +542,7 @@ function hurtPlayer(dmg) {
 
 function shoot() {
   player.cool = 1 / 7.5;
+  S.shots++;
   let bestT = rayTerrain(camPos, camDir, 170);
   if (bestT < 0) bestT = 170;
   let hit = null, plate = false; // plate: the round struck one of our own structures
@@ -556,6 +567,7 @@ function shoot() {
   S.shake = Math.min(1, S.shake + 0.035);
   sfx.shoot();
   if (hit) {
+    S.hits++;
     emit(_b.x, _b.y, _b.z, hit.kind.color, 7, 5, 0.35);
     damageEnemy(hit, 12);
     const ch = $('crosshair');
@@ -563,6 +575,7 @@ function shoot() {
     clearTimeout(shoot.timer);
     shoot.timer = setTimeout(() => ch.classList.remove('hit'), 90);
   } else if (bestT < 169) {
+    if (plate) S.blocked++;
     if (plate) sfx.clank(_b.x, _b.z);
     else sfx.dirt(_b.x, _b.z);
     puff(_b.x, _b.y + 0.1, _b.z, 2, 1.2, 0.3, 0.9, { rise: 1.2 });
@@ -672,18 +685,23 @@ function addShake(amount, at) {
   S.shake = Math.min(1, S.shake + amount * clamp(1 - d / 45, 0, 1));
 }
 
-function updateCamera() {
-  const pitch = player.pitch + player.kick;
-  const cp = Math.cos(pitch), sp = Math.sin(pitch), sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
-  camDir.set(-sy * cp, sp, -cy * cp);
+/** Where the camera sits (`pos`) and points (`dir`) for a view angle: behind the pilot, off the right shoulder. */
+function viewPose(yaw, pitch, pos, dir) {
+  const cp = Math.cos(pitch), sy = Math.sin(yaw), cy = Math.cos(yaw);
+  dir.set(-sy * cp, Math.sin(pitch), -cy * cp);
   const back = camera.aspect < 1 ? CAM_DIST * 1.35 : CAM_DIST;
-  camPos.set(
-    player.pos.x - camDir.x * back + cy * 0.9,
-    player.pos.y + 2.05 - camDir.y * back,
-    player.pos.z - camDir.z * back - sy * 0.9,
+  pos.set(
+    player.pos.x - dir.x * back + cy * 0.9,
+    player.pos.y + 2.05 - dir.y * back,
+    player.pos.z - dir.z * back - sy * 0.9,
   );
-  const floor = heightAt(camPos.x, camPos.z) + 0.4;
-  if (camPos.y < floor) camPos.y = floor;
+  const floor = heightAt(pos.x, pos.z) + 0.4;
+  if (pos.y < floor) pos.y = floor;
+}
+
+function updateCamera() {
+  const sp = Math.sin(player.pitch + player.kick), sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
+  viewPose(player.yaw, player.pitch + player.kick, camPos, camDir);
   camera.position.copy(camPos);
   camera.lookAt(_v.copy(camPos).add(camDir));
   if (S.shake > 0.001 && !CALM) {
@@ -712,8 +730,8 @@ function orbitCamera(dt) {
 function planNight() {
   const count = (S.sol < 3 ? 1 : S.sol < 7 ? 2 : 3) + DIFFICULTY[S.mode].fronts;
   S.bearings = [];
-  const first = Math.random() * Math.PI * 2;
-  for (let i = 0; i < count; i++) S.bearings.push(first + i * (Math.PI * 2 / count) + rand(-0.5, 0.5));
+  const first = chance() * Math.PI * 2;
+  for (let i = 0; i < count; i++) S.bearings.push(first + i * (Math.PI * 2 / count) + grand(-0.5, 0.5));
 }
 
 function nightRoster(sol) {
@@ -722,7 +740,7 @@ function nightRoster(sol) {
   const crawlers = Math.round((4 + sol * 2 + Math.floor(sol * sol * 0.15)) * d.count);
   for (let i = 0; i < crawlers; i++) list.push('crawler');
   const spitters = sol >= d.spitterFrom ? Math.ceil((sol - d.spitterFrom + 1) / 2 * d.count) : 0;
-  for (let i = 0; i < spitters; i++) list.splice(Math.floor(Math.random() * list.length), 0, 'spitter');
+  for (let i = 0; i < spitters; i++) list.splice(Math.floor(chance() * list.length), 0, 'spitter');
   const brutes = sol % d.bruteEvery === 0 ? sol / d.bruteEvery : 0;
   for (let i = 0; i < brutes; i++) list.push('brute');
   return list;
@@ -767,7 +785,7 @@ function updatePhase(dt) {
   S.spawnT -= dt;
   if (S.queue.length && S.spawnT <= 0 && enemies.length < DIFFICULTY[S.mode].alive) {
     spawnEnemy(S.queue.shift());
-    S.spawnT = Math.max(0.22, 1.1 - S.sol * 0.06) / DIFFICULTY[S.mode].count * rand(0.6, 1.3);
+    S.spawnT = Math.max(0.22, 1.1 - S.sol * 0.06) / DIFFICULTY[S.mode].count * grand(0.6, 1.3);
   }
   if (!S.queue.length && !enemies.length) startDay();
 }
@@ -790,12 +808,13 @@ let saveTimer = 0;
 function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = 0;
+  if (agent) return; // agent runs are never saved
   if ((S.screen !== 'playing' && S.screen !== 'paused') || S.phase !== 'day' || !hub || hub.dead || player.hp <= 0) return;
   putSave(snapshot());
 }
 /** Save shortly, so a burst of placements becomes one write. */
 function saveSoon() {
-  if (!saveTimer) saveTimer = setTimeout(saveNow, 1500);
+  if (!saveTimer && !agent) saveTimer = setTimeout(saveNow, 1500);
 }
 
 /** Check a stored run and return it in a safe, complete form, or null if it cannot be used. */
@@ -858,13 +877,14 @@ function clearWorld() {
   structures.length = enemies.length = pickups.length = spits.length = 0;
 }
 
-function resetGame(save) {
+function resetGame(save, mode) {
   clearTimeout(saveTimer);
   saveTimer = 0;
   clearWorld();
-  S.mode = save ? save.mode : account.difficulty;
+  uid = 0;
+  S.mode = save ? save.mode : mode || account.difficulty;
   const d = DIFFICULTY[S.mode];
-  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0 });
+  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0 });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   S.bearings = [];
@@ -894,6 +914,8 @@ function resetGame(save) {
 /** Start a run: a fresh one, or the saved one when `save` (from readSave) is given. */
 function startGame(save) {
   initAudio();
+  if (AGENT_HASH) { beginAgentRun({ mode: account.difficulty, seed: AGENT_HASH[1], ui: true }); return; }
+  endAgentRun();
   resetGame(save || null);
   goFullscreen();
   setScreen('playing');
@@ -910,6 +932,7 @@ function startGame(save) {
 
 function quitToMenu() {
   saveNow();
+  endAgentRun();
   if (document.pointerLockElement) document.exitPointerLock();
   resetGame();
   setScreen('menu');
@@ -923,8 +946,12 @@ function gameOver(why) {
   const record = held > was.sols || (held > 0 && held === was.sols && S.kills > was.kills);
   clearTimeout(saveTimer);
   saveTimer = 0;
-  clearSave(); // the run is over: there is nothing to continue
-  submitRun({ mode: S.mode, sols: held, kills: S.kills, built: S.built });
+  if (agent) {
+    agent.result = why; // an agent's run leaves the pilot's save and the rankings alone
+  } else {
+    clearSave(); // the run is over: there is nothing to continue
+    submitRun({ mode: S.mode, sols: held, kills: S.kills, built: S.built });
+  }
   const best = account.best[S.mode].sols;
   $('over-title').textContent = why === 'hub' ? 'Outpost lost' : 'Suit breached';
   $('over-why').textContent = why === 'hub'
@@ -937,7 +964,8 @@ function gameOver(why) {
   setScreen('over');
   if (document.pointerLockElement) document.exitPointerLock();
   sfx.crash();
-  showRank(DIFFICULTY[S.mode].name + (record ? ' · NEW PERSONAL BEST' : ''));
+  if (agent) { rankAsk++; $('over-rank').textContent = DIFFICULTY[S.mode].name + ' · AGENT RUN · NOT RANKED'; }
+  else showRank(DIFFICULTY[S.mode].name + (record ? ' · NEW PERSONAL BEST' : ''));
 }
 
 // ---------------------------------------------------------------- pilot, saves and rankings on screen
@@ -963,13 +991,14 @@ function renderAccount() {
   const mine = account.best[account.difficulty].sols;
   $('acct-best').hidden = !account.runs;
   setText($('acct-best'), account.runs ? 'YOUR BEST ON ' + DIFFICULTY[account.difficulty].name + ' · ' + (mine ? pad2(mine) + ' SOLS' : 'NONE YET') : '');
-  heldSave = readSave(account.save);
+  heldSave = AGENT_HASH ? null : readSave(account.save);
+  $('agent-note').hidden = !AGENT_HASH;
   const go = $('btn-continue'), fresh = $('btn-start');
   go.hidden = !heldSave;
   if (heldSave) setText(go, 'CONTINUE SOL ' + pad2(heldSave.sol) + ' · ' + DIFFICULTY[heldSave.mode].name);
   fresh.classList.toggle('alt', !!heldSave);
   const armed = heldSave && performance.now() < eraseArmedUntil;
-  setText(fresh, armed ? 'ERASE SAVED RUN? PRESS AGAIN' : heldSave ? 'NEW RUN' : 'DEPLOY TO SURFACE');
+  setText(fresh, armed ? 'ERASE SAVED RUN? PRESS AGAIN' : heldSave ? 'NEW RUN' : AGENT_HASH ? 'DEPLOY IN STEP MODE' : 'DEPLOY TO SURFACE');
 }
 
 function newRun() {
@@ -1097,6 +1126,7 @@ function leaveFullscreen() {
 }
 
 function fullscreenChanged() {
+  if (agent) return;
   if (isFullscreen()) {
     // Some browsers only grant the pointer once the view fills the screen: ask again now.
     if (S.screen === 'playing') grabMouse(true);
@@ -1126,13 +1156,14 @@ document.addEventListener('pointerlockchange', () => {
     edge.x = edge.y = 0;
     lockFails = 0;
     if (S.screen === 'paused') setScreen('playing');
-  } else if (S.screen === 'playing' && !freeLook && !isTouch) {
+  } else if (S.screen === 'playing' && !freeLook && !isTouch && !agent) {
     setScreen('paused');
   }
 });
 
 function resume() {
   if (S.screen !== 'paused') return;
+  if (agent) { setScreen('playing'); canvas.focus(); return; }
   goFullscreen();
   if (isTouch || freeLook) { setScreen('playing'); grabMouse(true); }
   else grabMouse();
@@ -1149,6 +1180,10 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (S.screen === 'playing' && /^(Space|Arrow|Enter|Tab)/.test(e.code)) e.preventDefault();
+  if (agent && S.screen === 'playing') {
+    if (!agent.ui) return; // a script is flying this run: stray key presses must not disturb it
+    if (agentKey(e)) return;
+  }
   if (e.repeat) return;
   keys[e.code] = true;
   if (e.code === 'KeyM') toggleMute();
@@ -1165,6 +1200,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyR') { ghostTurn += Math.PI / 4; if (buildSel) sfx.rotate(); }
   else if (e.code === 'Enter') startNight(true);
   else if (e.code === 'Space') input.jump = true;
+  if (agent) drawAgentPanel();
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('pagehide', saveNow);
@@ -1175,7 +1211,7 @@ window.addEventListener('blur', () => {
 });
 
 document.addEventListener('mousemove', (e) => {
-  if (S.screen !== 'playing' || isTouch || !(locked || freeLook)) return;
+  if (S.screen !== 'playing' || isTouch || agent || !(locked || freeLook)) return;
   if (locked) edge.x = edge.y = 0;
   else readEdge(e);
   player.yaw -= e.movementX * SENS;
@@ -1184,8 +1220,10 @@ document.addEventListener('mousemove', (e) => {
 canvas.addEventListener('mousedown', (e) => {
   if (S.screen !== 'playing' || isTouch) return;
   initAudio();
-  if (e.button === 2) { if (buildSel) selectBuild(buildSel); return; }
+  if (agent && !agent.ui) return;
+  if (e.button === 2) { if (buildSel) selectBuild(buildSel); if (agent) drawAgentPanel(); return; }
   if (e.button !== 0) return;
+  if (agent) { agentClick(e.clientX, e.clientY, e.shiftKey); return; }
   if (!locked && !freeLook) { grabMouse(); return; }
   if (!locked) grabMouse(true); // the pointer was refused earlier: every click is another chance to capture it
   input.fire = true;
@@ -1267,12 +1305,19 @@ for (const el of rankTabs) {
 }
 $('callsign').addEventListener('change', commitCallsign);
 $('callsign').addEventListener('input', () => { $('callsign-note').hidden = true; });
-press('start-night', () => { startNight(true); canvas.focus(); });
+press('start-night', () => {
+  if (agent) { if (agent.ui) agentStep({ startNight: true }); } else startNight(true);
+  canvas.focus();
+});
 for (const el of document.querySelectorAll('.slot')) {
-  el.addEventListener('click', () => { el.blur(); if (S.screen === 'playing') { selectBuild(el.dataset.type); sfx.select(); } canvas.focus(); });
+  el.addEventListener('click', () => {
+    el.blur();
+    if (S.screen === 'playing' && !(agent && !agent.ui)) { selectBuild(el.dataset.type); sfx.select(); if (agent) drawAgentPanel(); }
+    canvas.focus();
+  });
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && S.screen === 'playing') setScreen('paused');
+  if (document.hidden && S.screen === 'playing' && !agent) setScreen('paused');
 });
 
 // ---------------------------------------------------------------- HUD
@@ -1316,9 +1361,9 @@ function updateHud(dt) {
   }
   ui.crosshair.classList.toggle('build', !!buildSel);
   let hint = '';
-  if (buildSel) hint = placeWhy || (isTouch ? 'FIRE TO PLACE · TAP THE SLOT AGAIN TO CANCEL' : 'CLICK TO PLACE · R ROTATE · Q CANCEL');
-  else if (S.sol === 1 && !night && S.built === 0) hint = isTouch ? 'TAP A STRUCTURE BELOW, THEN FIRE TO PLACE IT' : 'PRESS 1 TO 4 TO PICK A STRUCTURE, THEN CLICK TO PLACE IT';
-  else if (freeLook && !isTouch && S.time < 20) hint = 'MOVE THE MOUSE TO LOOK · HOLD IT AT THE SIDE TO KEEP TURNING · CLICK TO CAPTURE IT';
+  if (buildSel) hint = placeWhy || (agent ? 'CLICK THE GROUND TO PLACE · R ROTATE · Q CANCEL' : isTouch ? 'FIRE TO PLACE · TAP THE SLOT AGAIN TO CANCEL' : 'CLICK TO PLACE · R ROTATE · Q CANCEL');
+  else if (S.sol === 1 && !night && S.built === 0) hint = agent ? 'PRESS 1 TO 4 TO PICK A STRUCTURE, THEN CLICK THE GROUND' : isTouch ? 'TAP A STRUCTURE BELOW, THEN FIRE TO PLACE IT' : 'PRESS 1 TO 4 TO PICK A STRUCTURE, THEN CLICK TO PLACE IT';
+  else if (freeLook && !isTouch && !agent && S.time < 20) hint = 'MOVE THE MOUSE TO LOOK · HOLD IT AT THE SIDE TO KEEP TURNING · CLICK TO CAPTURE IT';
   setText(ui.hint, hint);
 
   const low = sf < 0.3 ? 0.35 + 0.2 * Math.sin(S.time * 6) : 0;
@@ -1387,6 +1432,337 @@ function drawMap() {
   g.beginPath(); g.arc(MR, MR, MR - 3, 0, Math.PI * 2); g.stroke();
 }
 
+// ---------------------------------------------------------------- agent play
+
+const AGENT_VERSION = 1;
+const TWO_PI = Math.PI * 2;
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+/** Compass heading in radians, clockwise from north, for a view yaw. */
+const headingOf = (yaw) => ((-yaw % TWO_PI) + TWO_PI) % TWO_PI;
+const _aim = new T.Vector3();
+
+function beginAgentRun({ mode, seed, ui = false, draw = true }) {
+  if (document.pointerLockElement) document.exitPointerLock();
+  const s = Number(seed);
+  agent = {
+    seed: seed != null && seed !== '' && Number.isFinite(s) ? s >>> 0 : (Math.random() * 4294967296) >>> 0,
+    ui, draw, tick: 0, pending: 0, result: null, note: '', frames: [],
+  };
+  seedGame(agent.seed);
+  resetGame(null, MODES.includes(mode) ? mode : 'medium');
+  document.body.classList.add('agent');
+  setScreen('playing');
+  showBanner('SOL 01', DIFFICULTY[S.mode].name + ' · STEP MODE · CONTACT ' + S.bearings.map(compassName).join(' · '), '', 4);
+  updateCamera();
+  updateHud(0);
+  drawAgentPanel();
+  canvas.focus();
+}
+
+function endAgentRun() {
+  if (!agent) return;
+  for (const done of agent.frames) done();
+  agent = null;
+  seedGame(null);
+  document.body.classList.remove('agent');
+  $('agent-panel').hidden = true;
+}
+
+const _eye = new T.Vector3(), _look = new T.Vector3();
+let aimYaw = 0, aimPitch = 0;
+/**
+ * Work out the view angle that rests the crosshair on a point, into aimYaw and aimPitch, and the camera pose
+ * that goes with it into _eye and _look. The camera moves as the view turns, so it takes a few passes.
+ */
+function solveAim(x, y, z) {
+  aimYaw = player.yaw;
+  aimPitch = player.pitch + player.kick;
+  for (let i = 0; i < 4; i++) {
+    viewPose(aimYaw, aimPitch, _eye, _look);
+    const dx = x - _eye.x, dy = y - _eye.y, dz = z - _eye.z, d = Math.hypot(dx, dy, dz) || 1;
+    aimYaw = Math.atan2(-dx, -dz);
+    aimPitch = clamp(Math.asin(clamp(dy / d, -1, 1)) - player.kick, -1.05, 0.62) + player.kick;
+  }
+  viewPose(aimYaw, aimPitch, _eye, _look);
+}
+
+/** Turn the view so the crosshair rests on a point. */
+function aimAt(x, y, z) {
+  solveAim(x, y, z);
+  player.yaw = aimYaw;
+  player.pitch = aimPitch - player.kick;
+}
+
+/** Resolve an aim target (a creature's id, [x, z] on the ground, or [x, y, z]) into _aim. False when there is nothing there. */
+function aimTarget(t) {
+  if (num(t)) {
+    const e = enemies.find((o) => o.id === t && !o.dead);
+    if (!e) return false;
+    _aim.set(e.pos.x, e.pos.y + e.kind.h * e.kind.scale, e.pos.z);
+    return true;
+  }
+  if (!Array.isArray(t) || t.length < 2 || !t.every(num)) return false;
+  if (t.length === 2) _aim.set(t[0], heightAt(t[0], t[1]) + 0.5, t[1]);
+  else _aim.set(t[0], t[1], t[2]);
+  return true;
+}
+
+function agentBuild(b) {
+  const type = b && b.type, x = b && b.x, z = b && b.z;
+  if (!BUILD_ORDER.includes(type)) return { ok: false, reason: 'UNKNOWN STRUCTURE' };
+  if (!num(x) || !num(z)) return { ok: false, reason: 'BAD POSITION' };
+  const d = Math.hypot(x - player.pos.x, z - player.pos.z);
+  if (d > BUILD_REACH + 0.01) return { ok: false, reason: 'OUT OF REACH' };
+  if (d < STRUCT[type].r + 0.6) return { ok: false, reason: 'TOO CLOSE TO YOU' };
+  const why = placementProblem(type, x, z);
+  if (why) return { ok: false, reason: why };
+  const cost = costOf(type);
+  const made = construct(type, x, z, num(b.yaw) ? b.yaw : 0);
+  return { ok: true, id: made.id, type, cost };
+}
+
+/** Whether a shot aimed at a creature right now would reach it: no ground and none of the outpost's structures in the way. */
+function inSight(e) {
+  const k = e.kind, ty = e.pos.y + k.h * k.scale;
+  solveAim(e.pos.x, ty, e.pos.z);
+  const at = raySphere(_eye, _look, e.pos.x, ty, e.pos.z, k.hitR * k.scale);
+  if (at <= CAM_DIST * 0.6) return false;
+  const dirt = rayTerrain(_eye, _look, at);
+  if (dirt > 0 && dirt < at) return false;
+  for (const s of structures) {
+    if (s.dead) continue;
+    const t = raySphere(_eye, _look, s.pos.x, s.pos.y + s.def.h * 0.45, s.pos.z, s.r * 0.95);
+    if (t > CAM_DIST * 0.6 && t < at) return false;
+  }
+  return true;
+}
+
+/** Everything an agent may know about the run, as plain data. Distances in metres, angles in radians. */
+function observe() {
+  const px = player.pos.x, pz = player.pos.z;
+  const costs = {};
+  for (const t of BUILD_ORDER) costs[t] = costOf(t);
+  return {
+    tick: agent ? agent.tick : 0, time: r2(S.time), seed: agent ? agent.seed : null, difficulty: S.mode,
+    done: S.screen === 'over', result: agent ? agent.result : null,
+    sol: S.sol, phase: S.phase, duskIn: S.phase === 'day' ? r2(Math.max(0, S.timer)) : 0,
+    hostilesLeft: S.phase === 'night' ? S.queue.length + enemies.filter((e) => !e.dead).length : 0,
+    ore: Math.floor(S.ore), kills: S.kills, built: S.built,
+    contacts: S.bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)),
+    player: {
+      x: r2(px), y: r2(player.pos.y), z: r2(pz), heading: r2(headingOf(player.yaw)), pitch: r2(player.pitch),
+      hp: r2(player.hp), maxHp: player.maxHp, grounded: player.grounded, canFire: player.cool <= 0,
+    },
+    hub: { hp: hub ? r2(Math.max(0, hub.hp)) : 0, maxHp: hub ? hub.maxHp : 0 },
+    costs,
+    structures: structures.filter((s) => !s.dead).map((s) => ({
+      id: s.id, type: s.type, x: r2(s.pos.x), z: r2(s.pos.z), yaw: r2(s.yaw), hp: r2(s.hp), maxHp: s.maxHp, ready: s.rise >= 1,
+    })),
+    enemies: enemies.filter((e) => !e.dead).map((e) => ({
+      id: e.id, kind: e.kindName, x: r2(e.pos.x), y: r2(e.pos.y), z: r2(e.pos.z), hp: r2(e.hp), maxHp: r2(e.maxHp),
+      distance: r2(Math.hypot(e.pos.x - px, e.pos.z - pz)),
+      bearing: r2(((Math.atan2(e.pos.x - px, -(e.pos.z - pz)) % TWO_PI) + TWO_PI) % TWO_PI),
+      emerged: e.rise >= 1, inSight: inSight(e), target: !e.target ? null : e.target === player ? 'player' : e.target.id,
+    })),
+    pickups: pickups.map((o) => ({ x: r2(o.mesh.position.x), z: r2(o.mesh.position.z), value: o.value })),
+    spits: spits.map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y), z: r2(o.mesh.position.z), vx: r2(o.vel.x), vy: r2(o.vel.y), vz: r2(o.vel.z) })),
+  };
+}
+
+/** The fixed rules of the world: what things cost, how strong they are, where the boulders lie. */
+function describeWorld() {
+  const plain = (o) => JSON.parse(JSON.stringify(o));
+  return {
+    version: AGENT_VERSION, tickSeconds: TICK, defaultTicks: 6,
+    axes: 'x runs east, z runs south, so north is -z. Headings and bearings are radians clockwise from north.',
+    worldRadius: WORLD_RADIUS, buildRadius: BUILD_RADIUS, buildReach: BUILD_REACH, turretRange: TURRET_RANGE,
+    rifle: { damage: 12, shotsPerSecond: 7.5 }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
+    walkSpeed: 6.2, sprintSpeed: 9.5,
+    structures: plain(STRUCT), creatures: plain(KIND), difficulty: plain(DIFFICULTY),
+    boulders: boulders.map((b) => ({ x: r2(b.x), z: r2(b.z), r: r2(b.r) })),
+    actions: {
+      move: '[right, forward], each -1..1, relative to where the pilot faces',
+      moveTo: '[x, z]: walk toward this spot and stop there',
+      sprint: 'true to run', jump: 'true to jump',
+      turn: 'radians to turn right (negative for left)', tilt: 'radians to look up (negative for down)',
+      face: 'heading to face, radians clockwise from north', pitch: 'absolute look angle, -1.05..0.62',
+      aim: 'a creature id, [x, z] or [x, y, z]: keep the crosshair on it for the whole step',
+      fire: 'true to hold the trigger', build: '{ type, x, z, yaw } within buildReach of the pilot',
+      startNight: 'true to end the day now (banks ore for the seconds left)',
+      ticks: 'how many ticks to hold this action for, 1..600 (default 6 = 0.2 s)',
+    },
+    reward: 'kills + 20 per night held - 0.05 per hub point lost - 0.05 per suit point lost - 25 when the run ends. The parts are in info.',
+  };
+}
+
+/** Advance the run by one agent action. Returns { observation, reward, done, info }. */
+function agentStep(a) {
+  if (!agent) throw new Error('No agent run: call RedFoothold.reset() first.');
+  a = a && typeof a === 'object' ? a : {};
+  const was = { kills: S.kills, sol: S.sol, hub: hub ? hub.hp : 0, hp: player.hp, ore: S.ore, shots: S.shots, hits: S.hits, blocked: S.blocked, lost: S.lost, over: S.screen === 'over' };
+  const info = {};
+  if (S.screen === 'paused') setScreen('playing');
+  if (S.screen === 'playing') {
+    if (a.build) info.build = agentBuild(a.build);
+    if (a.startNight && S.phase === 'day') { startNight(true); info.startedNight = true; }
+    if (num(a.face)) player.yaw = -a.face;
+    if (num(a.turn)) player.yaw -= a.turn;
+    if (num(a.pitch)) player.pitch = clamp(a.pitch, -1.05, 0.62);
+    if (num(a.tilt)) player.pitch = clamp(player.pitch + a.tilt, -1.05, 0.62);
+    const ticks = clamp(Math.round(num(a.ticks) ? a.ticks : 6), 1, 600);
+    const speed = a.sprint ? 9.5 : 6.2;
+    keys.ShiftLeft = !!a.sprint;
+    if (a.jump) input.jump = true;
+    for (let i = 0; i < ticks && S.screen === 'playing'; i++) {
+      if (a.aim != null && aimTarget(a.aim)) aimAt(_aim.x, _aim.y, _aim.z);
+      let mx = 0, mz = 0;
+      if (Array.isArray(a.moveTo) && num(a.moveTo[0]) && num(a.moveTo[1])) {
+        const dx = a.moveTo[0] - player.pos.x, dz = a.moveTo[1] - player.pos.z, d = Math.hypot(dx, dz);
+        if (d > 0.05) {
+          const k = Math.min(1, d / (speed * TICK)) / d, sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
+          mx = (dx * cy - dz * sy) * k;
+          mz = (-dx * sy - dz * cy) * k;
+        }
+      } else if (Array.isArray(a.move)) {
+        mx = num(a.move[0]) ? clamp(a.move[0], -1, 1) : 0;
+        mz = num(a.move[1]) ? clamp(a.move[1], -1, 1) : 0;
+      }
+      input.stickX = mx;
+      input.stickY = mz;
+      input.fire = !!a.fire;
+      update(TICK);
+      agent.tick++;
+      agent.pending += TICK;
+    }
+    input.fire = false;
+    input.stickX = input.stickY = 0;
+    keys.ShiftLeft = false;
+  }
+  const done = S.screen === 'over';
+  Object.assign(info, {
+    kills: S.kills - was.kills, nightsHeld: S.sol - was.sol,
+    hubDamage: r2(Math.max(0, was.hub - (hub ? Math.max(0, hub.hp) : 0))), suitDamage: r2(Math.max(0, was.hp - player.hp)),
+    shots: S.shots - was.shots, hits: S.hits - was.hits, shotsBlocked: S.blocked - was.blocked, oreDelta: Math.floor(S.ore) - Math.floor(was.ore),
+    structuresLost: S.lost - was.lost, result: agent.result,
+  });
+  const reward = r2(info.kills + 20 * info.nightsHeld - 0.05 * info.hubDamage - 0.05 * info.suitDamage - (done && !was.over ? 25 : 0));
+  const said = [];
+  if (info.build) said.push(info.build.ok ? 'BUILT ' + STRUCT[info.build.type].name.toUpperCase() + ' #' + info.build.id : "CAN'T BUILD: " + info.build.reason);
+  if (info.startedNight) said.push('NIGHT STARTED');
+  if (info.shots) said.push('FIRED ' + info.shots + ', HIT ' + info.hits + (info.shotsBlocked ? ' (YOUR OWN STRUCTURE IS IN THE WAY)' : ''));
+  if (info.kills) said.push('KILLS +' + info.kills);
+  if (info.suitDamage) said.push('SUIT -' + Math.ceil(info.suitDamage));
+  if (info.hubDamage) said.push('HUB -' + Math.ceil(info.hubDamage));
+  if (info.structuresLost) said.push('LOST ' + info.structuresLost + ' STRUCTURE' + (info.structuresLost > 1 ? 'S' : ''));
+  if (info.nightsHeld) said.push('NIGHT HELD');
+  agent.note = said.join(' · ') || 'NOTHING HAPPENED';
+  drawAgentPanel();
+  return { observation: observe(), reward, done, info };
+}
+
+/** Step mode from the keyboard: one press is one short step. True when the key was an agent step. */
+function agentKey(e) {
+  const walk = { KeyW: [0, 1], KeyS: [0, -1], KeyA: [-1, 0], KeyD: [1, 0] }[e.code];
+  if (walk) agentStep({ move: walk, sprint: e.shiftKey });
+  else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') agentStep({ turn: (e.code === 'ArrowRight' ? 1 : -1) * Math.PI / 12, ticks: 1 });
+  else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') agentStep({ tilt: (e.code === 'ArrowUp' ? 1 : -1) * Math.PI / 24, ticks: 1 });
+  else if (e.code === 'Space') agentStep({ jump: true });
+  else if (e.code === 'Period') agentStep({ ticks: 15 });
+  else if (e.code === 'Enter') agentStep({ startNight: true });
+  else return false;
+  e.preventDefault();
+  return true;
+}
+
+/** Step mode from the mouse: click a creature or a spot to turn to it and fire, or to place the picked structure there. */
+function agentClick(cx, cy, lookOnly) {
+  const box = canvas.getBoundingClientRect(), o = camera.position;
+  camera.updateMatrixWorld();
+  _a.set(((cx - box.left) / box.width) * 2 - 1, 1 - ((cy - box.top) / box.height) * 2, 0.5).unproject(camera).sub(o).normalize();
+  let far = rayTerrain(o, _a, 220), struck = null;
+  if (far < 0) far = Infinity;
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const k = e.kind, t = raySphere(o, _a, e.pos.x, e.pos.y + k.h * k.scale, e.pos.z, k.hitR * k.scale * 1.3);
+    if (t > 0 && t < far) { far = t; struck = e; }
+  }
+  if (buildSel) {
+    if (far === Infinity) { agent.note = 'CLICK THE GROUND TO PLACE'; sfx.deny(); drawAgentPanel(); return; }
+    // Like the placement preview: a spot beyond reach is pulled in to the nearest one within it.
+    const type = buildSel, min = STRUCT[type].r + 1.4;
+    let dx = o.x + _a.x * far - player.pos.x, dz = o.z + _a.z * far - player.pos.z;
+    const d = Math.hypot(dx, dz) || 1, k = clamp(d, min, BUILD_REACH) / d;
+    dx *= k; dz *= k;
+    const made = agentStep({ build: { type, x: player.pos.x + dx, z: player.pos.z + dz, yaw: type === 'turret' ? 0 : player.yaw + ghostTurn } }).info.build;
+    if (!made.ok) sfx.deny();
+    else if (type !== 'wall' || S.ore < costOf(type)) { selectBuild(type); drawAgentPanel(); }
+    return;
+  }
+  let aim = null;
+  if (struck) aim = struck.id;
+  else if (far < Infinity) aim = [o.x + _a.x * far, o.y + _a.y * far, o.z + _a.z * far];
+  else { player.yaw = Math.atan2(-_a.x, -_a.z); player.pitch = clamp(Math.asin(_a.y), -1.05, 0.62); }
+  agentStep({ aim, fire: !lookOnly });
+}
+
+/** The readout an on-screen agent steers by: where it is, what is near, what its last action did. */
+function drawAgentPanel() {
+  if (!agent || !agent.draw) return;
+  const el = $('agent-panel');
+  el.hidden = false;
+  if (S.screen === 'playing') updateHud(0); // picking or cancelling a structure moves no time, but the HUD should show it
+  const deg = (r) => String(Math.round(r * 180 / Math.PI) % 360).padStart(3, '0') + '°';
+  const h = headingOf(player.yaw);
+  setText($('agent-run'), (agent.ui ? 'STEP MODE' : 'SCRIPTED RUN') + ' · SEED ' + agent.seed + ' · T+' + S.time.toFixed(1) + ' S · NOT RANKED');
+  setText($('agent-self'), 'YOU X ' + player.pos.x.toFixed(1) + ' Z ' + player.pos.z.toFixed(1) + ' · FACING ' + deg(h) + ' ' + compassName(h)
+    + (buildSel ? ' · PLACING ' + STRUCT[buildSel].name.toUpperCase() : ''));
+  const near = enemies.filter((e) => !e.dead)
+    .map((e) => ({ e, d: Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z) }))
+    .sort((p, q) => p.d - q.d).slice(0, 3)
+    .map(({ e, d }) => {
+      let off = Math.atan2(e.pos.x - player.pos.x, -(e.pos.z - player.pos.z)) - h;
+      off = ((off + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
+      const side = Math.abs(off) < 0.05 ? 'AHEAD' : Math.round(Math.abs(off) * 180 / Math.PI) + '° ' + (off > 0 ? 'RIGHT' : 'LEFT');
+      return e.kindName.toUpperCase() + ' #' + e.id + ' ' + Math.round(d) + ' M ' + side;
+    });
+  setText($('agent-near'), 'NEAREST · ' + (near.length ? near.join(' · ') : S.phase === 'night' ? 'NONE SURFACED YET' : 'NONE BY DAY'));
+  setText($('agent-last'), 'LAST · ' + (agent.note || 'WAITING FOR YOUR FIRST MOVE'));
+}
+
+// The handle a script uses to play. See the README for the full contract.
+window.RedFoothold = {
+  version: AGENT_VERSION,
+  /** The fixed rules: costs, strengths, boulder positions, the action and reward contract. */
+  spec: describeWorld,
+  /** Start a run in step mode. { difficulty: 'easy'|'medium'|'hard', seed: integer, render: false to skip drawing }. */
+  reset(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    beginAgentRun({ mode: o.difficulty, seed: o.seed, ui: false, draw: o.render !== false });
+    return observe();
+  },
+  step: agentStep,
+  observe,
+  /** Resolves once the current state has been drawn, for anything that captures the page. */
+  frame() {
+    return new Promise((done) => { if (agent) agent.frames.push(done); else requestAnimationFrame(() => done()); });
+  },
+  /** The 3D view as an image data URL, drawn fresh from the current state. */
+  screenshot(type = 'image/jpeg', quality = 0.85) {
+    const dt = agent ? agent.pending : 0;
+    if (agent) agent.pending = 0;
+    present(dt);
+    return canvas.toDataURL(type, quality);
+  },
+  /** End the agent run and go back to the title screen. */
+  close() {
+    if (!agent) return;
+    endAgentRun();
+    resetGame();
+    setScreen('menu');
+    renderAccount();
+  },
+};
+
 // ---------------------------------------------------------------- loop
 
 function update(dt) {
@@ -1405,20 +1781,10 @@ function update(dt) {
 }
 
 let last = performance.now(), clock = 0, frameNo = 0;
-function frame(now) {
-  requestAnimationFrame(frame);
-  const raw = (now - last) / 1000;
-  last = now;
-  const dt = Math.min(0.05, raw);
+
+/** Move the picture on by `dt` seconds and draw it: sky, lights, sparks, sound. Nothing here changes the game. */
+function present(dt) {
   clock += dt;
-  frameNo++;
-  if (S.screen === 'playing') {
-    update(dt);
-    watchFrameRate(raw);
-    if (frameNo % 4 === 0) drawMap();
-  } else if (S.screen !== 'paused') {
-    orbitCamera(dt);
-  }
   const wantNight = S.screen !== 'menu' && S.phase === 'night' ? 1 : 0;
   S.night += (wantNight - S.night) * Math.min(1, dt * 0.55);
   if (Math.abs(wantNight - S.night) < 0.004) S.night = wantNight;
@@ -1436,6 +1802,32 @@ function frame(now) {
   render(clock);
 }
 
+function frame(now) {
+  requestAnimationFrame(frame);
+  const raw = (now - last) / 1000;
+  last = now;
+  frameNo++;
+  if (agent) {
+    // Step mode: the picture moves on exactly as far as the agent's steps moved the game, and holds still between them.
+    for (const done of agent.frames.splice(0)) done();
+    if (!agent.draw) return;
+    const dt = agent.pending;
+    agent.pending = 0;
+    if (S.screen === 'playing' && (dt > 0 || frameNo % 30 === 0)) drawMap();
+    present(dt);
+    return;
+  }
+  const dt = Math.min(0.05, raw);
+  if (S.screen === 'playing') {
+    update(dt);
+    watchFrameRate(raw);
+    if (frameNo % 4 === 0) drawMap();
+  } else if (S.screen !== 'paused') {
+    orbitCamera(dt);
+  }
+  present(dt);
+}
+
 resetGame();
 setScreen('menu');
 onAccountChange(() => { if (S.screen === 'menu') renderAccount(); });
@@ -1444,4 +1836,5 @@ initAccount();
 requestAnimationFrame(frame);
 
 // Handy when testing from the browser console.
+window.__cam = camera;
 window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, damageEnemy, hurtPlayer, tick: update, account, saveNow, costOf, placementProblem, construct };
