@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Red Foothold</title>
+<meta name="claude:search" content="Red Foothold is a 3D third-person base-building survival game set on Mars. You walk an astronaut around a crater basin, place drills, turrets, barriers and habitat domes by day, then shoot waves of glowing alien crawlers that attack the outpost each night. It is a wave defense and tower defense shooter with an endless run of sols, a dusty orange landscape and an amber visor-style HUD.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Martian+Mono:wght@400;600&display=swap">
+<style>
+:root{
+  /* Layout: full-bleed live scene; HUD pinned to the four corners like a suit visor; menu copy anchored bottom-left over the orbiting outpost. */
+  --void:#120907;
+  --panel:rgba(18,9,7,.62);
+  --line:rgba(255,180,84,.3);
+  --amber:#ffb454;
+  --ice:#7fe7ff;
+  --alarm:#ff5a45;
+  --bone:#f4e8da;
+  --dim:#c2a48f;
+  --display:"Big Shoulders Display","Arial Narrow",Impact,sans-serif;
+  --mono:"Martian Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none !important}
+html,body{height:100%;overflow:hidden;background:var(--void);color:var(--bone);font-family:var(--mono);font-size:12px;
+  -webkit-user-select:none;user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+#scene{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
+body.playing #scene{cursor:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
+
+/* ---------- HUD ---------- */
+#hud{position:fixed;inset:0;pointer-events:none}
+.plate{background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#status{position:absolute;left:16px;top:16px;padding:10px 14px 11px;display:flex;flex-direction:column;gap:6px;min-width:212px}
+#sol{font-family:var(--display);font-weight:800;font-size:44px;line-height:.82;letter-spacing:.02em;color:var(--amber)}
+#phase{font-weight:600;letter-spacing:.14em;font-size:10px;color:var(--bone)}
+#phase.night{color:var(--alarm)}
+#timer{font-variant-numeric:tabular-nums;color:var(--dim);letter-spacing:.06em;font-size:11px}
+#seismic{color:var(--dim);font-size:10px;letter-spacing:.06em}
+#seismic b{color:#ff7be9;font-weight:600}
+#start-night{pointer-events:auto;margin-top:2px;padding:7px 10px;border:1px solid var(--line);color:var(--amber);
+  font-weight:600;letter-spacing:.1em;font-size:10px;text-align:left}
+#start-night:hover{background:rgba(255,180,84,.14)}
+
+#scan{position:absolute;right:16px;top:16px;padding:8px;display:flex;flex-direction:column;gap:8px;align-items:stretch}
+#map{width:148px;height:148px;display:block;border-radius:50%}
+#ore-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:0 4px 2px}
+#ore-row span{color:var(--dim);letter-spacing:.14em;font-size:10px}
+#ore{font-family:var(--display);font-weight:800;font-size:30px;line-height:.9;color:var(--ice);font-variant-numeric:tabular-nums}
+#ore.pulse{animation:pulse .35s ease-out}
+@keyframes pulse{from{transform:scale(1.25);color:#fff}to{transform:scale(1)}}
+
+#banner{position:absolute;left:50%;top:17%;transform:translateX(-50%);text-align:center;opacity:0;transition:opacity .35s;width:min(92vw,720px)}
+#banner.show{opacity:1}
+#banner-main{font-family:var(--display);font-weight:800;font-size:clamp(34px,6.4vw,68px);line-height:.9;letter-spacing:.03em;
+  text-wrap:balance;color:var(--bone);text-shadow:0 2px 24px rgba(0,0,0,.6)}
+#banner.alarm #banner-main{color:var(--alarm)}
+#banner-sub{margin-top:8px;letter-spacing:.14em;font-size:11px;color:var(--amber);text-shadow:0 1px 8px rgba(0,0,0,.8)}
+
+#crosshair{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px}
+#crosshair i{position:absolute;background:var(--bone);opacity:.9;box-shadow:0 0 3px rgba(0,0,0,.9)}
+#crosshair i:nth-child(1){left:12px;top:0;width:2px;height:8px}
+#crosshair i:nth-child(2){left:12px;bottom:0;width:2px;height:8px}
+#crosshair i:nth-child(3){top:12px;left:0;height:2px;width:8px}
+#crosshair i:nth-child(4){top:12px;right:0;height:2px;width:8px}
+#crosshair.hit i{background:var(--alarm)}
+#crosshair.hit{transform:scale(1.25)}
+#crosshair.build i{background:var(--ice)}
+
+#vitals{position:absolute;left:16px;bottom:16px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;width:232px}
+.vital{display:grid;grid-template-columns:42px 1fr 34px;align-items:center;gap:8px;font-size:10px;letter-spacing:.12em;color:var(--dim)}
+.vital .num{text-align:right;color:var(--bone);font-variant-numeric:tabular-nums;letter-spacing:0}
+.bar{height:8px;background:rgba(244,232,218,.12);position:relative;overflow:hidden}
+.bar i{position:absolute;inset:0;transform-origin:left center;transition:transform .15s linear;background:var(--amber)}
+#hub-fill{background:var(--ice)}
+.bar i.low{background:var(--alarm)}
+
+#buildbar{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:6px;pointer-events:auto}
+.slot{width:132px;padding:8px 9px 9px;text-align:left;display:grid;grid-template-columns:1fr auto;gap:3px 6px;align-items:baseline;
+  background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.slot .key{color:var(--dim);font-size:10px}
+.slot .name{font-family:var(--display);font-weight:800;font-size:19px;line-height:1;letter-spacing:.04em;color:var(--bone);white-space:nowrap}
+.slot .cost{color:var(--ice);font-variant-numeric:tabular-nums;font-weight:600}
+.slot .what{grid-column:1/-1;color:var(--dim);font-size:9px;letter-spacing:0;white-space:nowrap}
+.slot.sel{border-color:var(--ice);background:rgba(18,44,54,.75)}
+.slot.poor .cost{color:var(--alarm)}
+.slot.poor .name{color:var(--dim)}
+#hint{position:absolute;left:50%;bottom:92px;transform:translateX(-50%);color:var(--bone);font-size:10px;letter-spacing:.08em;
+  text-shadow:0 1px 6px #000;white-space:nowrap;opacity:.85}
+
+#vignette{position:absolute;inset:0;pointer-events:none;opacity:0;
+  background:radial-gradient(ellipse at center,rgba(255,60,40,0) 45%,rgba(255,60,40,.55) 100%)}
+
+/* ---------- touch ---------- */
+#touch{position:absolute;inset:0;pointer-events:none}
+#stick{position:absolute;left:28px;bottom:120px;width:112px;height:112px;border-radius:50%;border:1px solid var(--line);background:rgba(18,9,7,.3)}
+#stick i{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:rgba(255,180,84,.5)}
+.tbtn{position:absolute;pointer-events:auto;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:var(--amber);
+  font-weight:600;letter-spacing:.1em;font-size:10px;display:grid;place-items:center}
+#t-fire{right:26px;bottom:132px;width:86px;height:86px}
+#t-jump{right:124px;bottom:104px;width:60px;height:60px}
+#t-fire.on{background:rgba(255,180,84,.35)}
+
+/* ---------- overlays ---------- */
+.overlay{position:fixed;inset:0;display:flex;padding:clamp(16px,4vw,48px)}
+#menu{align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap;
+  background:linear-gradient(to top,rgba(18,9,7,.88) 0%,rgba(18,9,7,.35) 45%,rgba(18,9,7,0) 70%)}
+#brief{max-width:560px;display:flex;flex-direction:column;gap:14px}
+#site{align-self:flex-start;padding:5px 9px;background:var(--panel);letter-spacing:.16em;font-size:10px;color:var(--amber)}
+h1{font-family:var(--display);font-weight:800;font-size:clamp(64px,13vw,168px);line-height:.78;letter-spacing:.005em;
+  text-transform:uppercase;color:var(--bone);text-wrap:balance}
+h1 em{font-style:normal;color:var(--alarm)}
+#brief p{max-width:52ch;line-height:1.65;color:var(--bone);font-size:12px}
+.go{align-self:flex-start;pointer-events:auto;padding:14px 22px;background:var(--amber);color:#1b0d06;
+  font-family:var(--display);font-weight:800;font-size:24px;letter-spacing:.06em;line-height:1}
+.go:hover{background:#ffc77c}
+#keys{display:grid;grid-template-columns:auto auto;gap:6px 14px;padding:14px 16px;align-self:flex-end;font-size:10px;letter-spacing:.04em}
+#keys dt{color:var(--amber);font-weight:600;white-space:nowrap}
+#keys dd{color:var(--bone)}
+#menu-error{color:var(--alarm);line-height:1.6}
+
+#pause,#over{align-items:center;justify-content:center;background:rgba(18,9,7,.72)}
+.card{display:flex;flex-direction:column;gap:16px;align-items:flex-start;max-width:520px}
+.card h2{font-family:var(--display);font-weight:800;font-size:clamp(48px,9vw,96px);line-height:.82;text-transform:uppercase;text-wrap:balance}
+#over h2{color:var(--alarm)}
+.card p{line-height:1.65;max-width:52ch}
+#tally{display:grid;grid-template-columns:repeat(4,auto);gap:4px 26px}
+#tally dt{color:var(--dim);font-size:10px;letter-spacing:.14em;grid-row:1}
+#tally dd{font-family:var(--display);font-weight:800;font-size:40px;line-height:1;color:var(--amber);grid-row:2;font-variant-numeric:tabular-nums}
+
+@media (max-width:720px){
+  #status{min-width:0;padding:8px 10px}
+  #sol{font-size:32px}
+  #map{width:104px;height:104px}
+  #vitals{width:176px;bottom:auto;top:178px;left:16px;padding:8px 10px}
+  #banner{top:34%}
+  #buildbar{left:8px;right:8px;transform:none;gap:4px}
+  .slot{flex:1;width:auto;min-width:0;padding:6px 6px 7px}
+  .slot .what{display:none}
+  .slot .name{font-size:14px;letter-spacing:.02em}
+  #hint{bottom:76px;width:92vw;white-space:normal;text-align:center;line-height:1.5}
+  #keys{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  #ore.pulse{animation:none}
+  #banner{transition:none}
+}
+</style>
+</head>
+<body>
+<canvas id="scene" tabindex="0" aria-label="Game view"></canvas>
+
+<div id="hud" hidden>
+  <div id="status" class="plate">
+    <div id="sol">SOL 01</div>
+    <div id="phase">DAYLIGHT · BUILD</div>
+    <div id="timer">DUSK IN 00:50</div>
+    <div id="seismic"></div>
+    <button id="start-night" type="button">START NIGHT NOW ⏎</button>
+  </div>
+
+  <div id="scan" class="plate">
+    <canvas id="map" width="296" height="296" aria-label="Scanner"></canvas>
+    <div id="ore-row"><span>ORE</span><div id="ore">100</div></div>
+  </div>
+
+  <div id="banner"><div id="banner-main"></div><div id="banner-sub"></div></div>
+  <div id="crosshair"><i></i><i></i><i></i><i></i></div>
+
+  <div id="vitals" class="plate">
+    <div class="vital"><span>SUIT</span><div class="bar"><i id="suit-fill"></i></div><span class="num" id="suit-num">100</span></div>
+    <div class="vital"><span>HUB</span><div class="bar"><i id="hub-fill"></i></div><span class="num" id="hub-num">600</span></div>
+  </div>
+
+  <div id="hint"></div>
+  <div id="buildbar">
+    <button class="slot" type="button" data-type="drill"><span class="key">1</span><span class="cost">60</span><span class="name">DRILL</span><span class="what">+3 ore per 4 s</span></button>
+    <button class="slot" type="button" data-type="turret"><span class="key">2</span><span class="cost">50</span><span class="name">TURRET</span><span class="what">auto-fire, 30 m</span></button>
+    <button class="slot" type="button" data-type="wall"><span class="key">3</span><span class="cost">15</span><span class="name">BARRIER</span><span class="what">blocks crawlers</span></button>
+    <button class="slot" type="button" data-type="dome"><span class="key">4</span><span class="cost">120</span><span class="name">HAB DOME</span><span class="what">+25 suit, heals you</span></button>
+  </div>
+
+  <div id="touch" hidden>
+    <div id="stick"><i></i></div>
+    <button class="tbtn" id="t-jump" type="button">JUMP</button>
+    <button class="tbtn" id="t-fire" type="button">FIRE</button>
+  </div>
+  <div id="vignette"></div>
+</div>
+
+<div id="menu" class="overlay">
+  <div id="brief">
+    <div id="site">ARCADIA PLANITIA · 47.2°N 184.3°E · SOL 01</div>
+    <h1>Red <em>Foot</em>hold</h1>
+    <p>One hub, one rifle, 100 ore. Build drills, turrets and barriers while the sun is up. Something under the regolith wakes at dusk and comes for the lights. Hold the outpost for as many sols as you can.</p>
+    <p id="menu-error" hidden>This browser could not start WebGL, so the game cannot draw. Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.</p>
+    <button class="go" id="btn-start" type="button">DEPLOY TO SURFACE</button>
+  </div>
+  <dl id="keys" class="plate">
+    <dt>W A S D</dt><dd>Walk</dd>
+    <dt>MOUSE</dt><dd>Look and aim</dd>
+    <dt>CLICK</dt><dd>Fire, or place a structure</dd>
+    <dt>1 2 3 4</dt><dd>Pick a structure</dd>
+    <dt>R · Q</dt><dd>Rotate · cancel placement</dd>
+    <dt>SHIFT · SPACE</dt><dd>Sprint · jump</dd>
+    <dt>ENTER</dt><dd>Start the night early</dd>
+    <dt>ESC · M</dt><dd>Pause · mute</dd>
+  </dl>
+</div>
+
+<div id="pause" class="overlay" hidden>
+  <div class="card">
+    <h2>Paused</h2>
+    <p id="pause-note">The outpost waits. Click resume to take the controls back.</p>
+    <button class="go" id="btn-resume" type="button">RESUME</button>
+  </div>
+</div>
+
+<div id="over" class="overlay" hidden>
+  <div class="card">
+    <h2 id="over-title">Outpost lost</h2>
+    <p id="over-why"></p>
+    <dl id="tally">
+      <dt>SOLS HELD</dt><dd id="tally-sol">0</dd>
+      <dt>BEST</dt><dd id="tally-best">0</dd>
+      <dt>KILLS</dt><dd id="tally-kills">0</dd>
+      <dt>BUILT</dt><dd id="tally-built">0</dd>
+    </dl>
+    <button class="go" id="btn-again" type="button">REDEPLOY</button>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
