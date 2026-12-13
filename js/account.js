@@ -1,0 +1,283 @@
+// Who is playing, their saved run, and the rankings.
+//
+// Two back ends sit behind one interface:
+//   cloud  - inside a Claude artifact, the viewer's Claude sign-in is the account. Their callsign,
+//            saved run and best score live in the artifact's database and follow them across devices.
+//   guest  - everywhere else (or when the viewer may not write), everything stays in this browser.
+// A hosted version of the game would add a third back end here and leave the rest of the game alone.
+
+const KEY = { profile: 'rf-profile', save: 'rf-save', runs: 'rf-runs', legacyBest: 'rf-best-sols' };
+
+function readLocal(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+function writeLocal(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) { /* storage is optional */ }
+}
+
+const int = (v, max) => (Number.isFinite(v) ? Math.max(0, Math.min(max, Math.floor(v))) : 0);
+
+/** Normalise a callsign: A-Z, digits, space, dash and underscore, 3 to 16 characters. Returns '' if unusable. */
+export function cleanCallsign(raw) {
+  const s = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16).trim();
+  return s.length >= 3 ? s : '';
+}
+
+export const account = {
+  /** 'checking' while the sign-in is being looked up, then 'cloud' or 'guest'. */
+  mode: 'checking',
+  /** False when signed in but only allowed to look, not write: play then stays in this browser. */
+  canWrite: true,
+  /** True once shared rankings can be read, even for a guest. */
+  sharedBoard: false,
+  callsign: '',
+  bestSols: 0,
+  bestKills: 0,
+  runs: 0,
+  /** The saved run to continue, or null. */
+  save: null,
+};
+
+let db = null;       // the artifact database, when this view has one
+let uid = null;      // this viewer's id inside that database
+let posted = null;   // the ranking row this viewer has on the board
+let postedAtLoad = null;
+const listeners = new Set();
+const notify = () => { for (const fn of listeners) fn(account); };
+/** Call `fn` whenever the account changes (sign-in resolved, callsign edited, save written or cleared). */
+export function onAccountChange(fn) { listeners.add(fn); }
+
+// ---------------------------------------------------------------- local profile
+
+{
+  const p = readLocal(KEY.profile) || {};
+  let legacy = 0;
+  try { legacy = Number(localStorage.getItem(KEY.legacyBest)) || 0; } catch (e) { /* ignore */ }
+  account.callsign = cleanCallsign(p.callsign) || 'PILOT-' + String(1000 + Math.floor(Math.random() * 9000));
+  account.bestSols = Math.max(int(p.bestSols, 9999), int(legacy, 9999));
+  account.bestKills = int(p.bestKills, 1e7);
+  account.runs = int(p.runs, 1e6);
+  account.save = readLocal(KEY.save);
+}
+
+function profileBody() {
+  return { callsign: account.callsign, bestSols: account.bestSols, bestKills: account.bestKills, runs: account.runs, at: Date.now() };
+}
+
+// ---------------------------------------------------------------- cloud writes
+
+// One write at a time per document; if several queue up, only the latest is sent.
+const queues = new Map();
+function cloudWrite(path, body) {
+  if (!db || !uid || !account.canWrite) return;
+  let q = queues.get(path);
+  if (!q) { q = { next: undefined, busy: false }; queues.set(path, q); }
+  q.next = body;
+  if (!q.busy) drain(path, q);
+}
+async function drain(path, q) {
+  q.busy = true;
+  while (q.next !== undefined) {
+    const body = q.next;
+    q.next = undefined;
+    try {
+      if (body === null) await db.doc(path).delete();
+      else await db.doc(path).set(body);
+    } catch (e) {
+      if (e && e.code === 'invalid_argument') {
+        // This viewer may read but not write: keep playing from the browser's own storage.
+        account.canWrite = false;
+        q.next = undefined;
+        posted = postedAtLoad; // nothing sent this visit reached the board
+        if (account.save && account.save.synced) {
+          account.save = { ...account.save, synced: false }; // nor did the save: it lives in this browser only
+          writeLocal(KEY.save, account.save);
+        }
+        notify();
+      } else if (e && e.code === 'unavailable' && q.next === undefined && q.retried !== body) {
+        // A passing fault: try this one body once more, then let it go (the browser copy is still there).
+        q.retried = body;
+        await new Promise((r) => setTimeout(r, 800 + Math.random() * 800));
+        if (q.next === undefined) q.next = body;
+      }
+    }
+  }
+  q.busy = false;
+}
+const mine = (name) => 'data/users/' + uid + '/' + name;
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject({ code: 'timeout' }), ms))]);
+}
+
+/** Look up the viewer's sign-in. Safe to call anywhere: with no platform it settles as a guest. */
+export async function initAccount() {
+  const use = window.claude && typeof window.claude.use === 'function' ? window.claude.use.bind(window.claude) : null;
+  if (!use) { account.mode = 'guest'; notify(); return; }
+  // The platform can take a long time to answer "no": show guest play meanwhile and upgrade if it says yes.
+  const guestTimer = setTimeout(() => { if (account.mode === 'checking') { account.mode = 'guest'; notify(); } }, 6000);
+  try {
+    const [user, store] = await Promise.all([use('user'), use('db')]);
+    db = store || null;
+    account.sharedBoard = !!db;
+    uid = user && db ? await user.id() : null;
+    if (uid) {
+      // false = the platform says this viewer may only look. null = it said nothing: a refused write decides.
+      if ((await user.can('data.write')) === false) account.canWrite = false;
+      const read = () => withTimeout(Promise.all([
+        db.doc(mine('profile')).get(), db.doc(mine('save')).get(), db.doc('scores/' + uid).get(),
+      ]), 9000);
+      let snaps = await read();
+      const unconfirmed = (list) => list.some((s) => s.metadata && s.metadata.fromCache);
+      if (unconfirmed(snaps)) {
+        await new Promise((r) => setTimeout(r, 1500));
+        snaps = await read();
+      }
+      // Answers the store has not confirmed could hide a newer save: stay local rather than risk overwriting it.
+      if (unconfirmed(snaps)) throw { code: 'unconfirmed' };
+      const [profile, save, row] = snaps;
+      if (profile.exists) {
+        const p = profile.data() || {};
+        account.callsign = cleanCallsign(p.callsign) || account.callsign;
+        account.bestSols = Math.max(account.bestSols, int(p.bestSols, 9999));
+        account.bestKills = Math.max(account.bestKills, int(p.bestKills, 1e7));
+        account.runs = Math.max(account.runs, int(p.runs, 1e6));
+      }
+      if (save.exists) {
+        const s = save.data();
+        // A run saved on another device wins if it is newer than the one in this browser.
+        if (s && (!account.save || (Number(s.at) || 0) >= (Number(account.save.at) || 0))) {
+          account.save = JSON.parse(JSON.stringify(s));
+          writeLocal(KEY.save, account.save);
+        }
+      } else if (account.save && account.save.synced) {
+        // This browser's copy came from the account, and the account no longer has it: that run ended elsewhere.
+        account.save = null;
+        writeLocal(KEY.save, null);
+      }
+      if (row.exists) posted = postedAtLoad = row.data();
+      account.mode = 'cloud';
+    } else {
+      account.mode = 'guest';
+    }
+  } catch (e) {
+    account.mode = 'guest';
+  }
+  clearTimeout(guestTimer);
+  notify();
+}
+
+// ---------------------------------------------------------------- profile
+
+/** Set the callsign. Returns the cleaned value, or '' if it was not usable (nothing changes then). */
+export function setCallsign(raw) {
+  const name = cleanCallsign(raw);
+  if (!name || name === account.callsign) return name;
+  account.callsign = name;
+  writeLocal(KEY.profile, profileBody());
+  if (account.mode === 'cloud' && account.canWrite) {
+    cloudWrite(mine('profile'), profileBody());
+    if (posted) {
+      posted = { ...posted, name };
+      cloudWrite('scores/' + uid, posted);
+    }
+  }
+  notify();
+  return name;
+}
+
+// ---------------------------------------------------------------- saved run
+
+/** Store the run to continue later. `state` must be plain JSON. */
+export function putSave(state) {
+  const syncing = account.mode === 'cloud' && account.canWrite;
+  account.save = { ...state, at: Date.now(), synced: syncing };
+  writeLocal(KEY.save, account.save);
+  if (syncing) cloudWrite(mine('save'), account.save);
+  notify();
+}
+
+export function clearSave() {
+  if (!account.save) return;
+  account.save = null;
+  writeLocal(KEY.save, null);
+  if (account.mode === 'cloud') cloudWrite(mine('save'), null);
+  notify();
+}
+
+// ---------------------------------------------------------------- rankings
+
+const better = (a, b) => a.sols > b.sols || (a.sols === b.sols && a.kills > b.kills);
+const order = (a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0);
+
+/** Record a finished run: updates personal bests, this device's history, and the shared board. */
+export function submitRun(run) {
+  const entry = { name: account.callsign, sols: int(run.sols, 9999), kills: int(run.kills, 1e7), built: int(run.built, 1e5), at: Date.now() };
+  account.runs++;
+  if (better(entry, { sols: account.bestSols, kills: account.bestKills })) {
+    account.bestSols = entry.sols;
+    account.bestKills = entry.kills;
+  }
+  writeLocal(KEY.profile, profileBody());
+  if (entry.sols > 0) {
+    const history = (readLocal(KEY.runs) || []).filter((r) => r && typeof r === 'object');
+    history.push(entry);
+    history.sort(order);
+    writeLocal(KEY.runs, history.slice(0, 15));
+  }
+  if (account.mode === 'cloud' && account.canWrite) {
+    cloudWrite(mine('profile'), profileBody());
+    // A run that held no night does not go on the board.
+    if (entry.sols > 0 && (!posted || better(entry, { sols: int(posted.sols, 9999), kills: int(posted.kills, 1e7) }))) {
+      posted = entry;
+      cloudWrite('scores/' + uid, entry);
+    }
+  }
+  notify();
+  return entry;
+}
+
+function tidyRow(id, d, me) {
+  return {
+    id, me,
+    name: cleanCallsign(d && d.name) || 'UNNAMED',
+    sols: int(d && d.sols, 9999), kills: int(d && d.kills, 1e7), built: int(d && d.built, 1e5),
+  };
+}
+
+/**
+ * The rankings: { scope, rows: [{ rank, name, sols, kills, built, me }], total }.
+ * scope 'everyone' is one best run per signed-in pilot, the top 25 plus the viewer's own row if it sits lower;
+ * scope 'device' is this browser's own run history.
+ */
+export async function loadRankings() {
+  if (db) {
+    try {
+      const snap = await withTimeout(db.collection('scores').orderBy('sols', 'desc').limit(300).get(), 10000);
+      const rows = snap.docs.map((doc) => tidyRow(doc.id, doc.data(), doc.id === uid)).filter((r) => r.sols > 0);
+      // A run that just ended may not have reached the store yet: show it anyway.
+      if (uid && posted) {
+        const own = tidyRow(uid, posted, true);
+        const at = rows.findIndex((r) => r.me);
+        if (at < 0) rows.push(own);
+        else if (better(own, rows[at]) || own.name !== rows[at].name) rows[at] = own;
+      }
+      rows.sort(order);
+      rows.forEach((r, i) => { r.rank = i + 1; });
+      const top = rows.slice(0, 25);
+      const own = rows.find((r) => r.me);
+      if (own && own.rank > 25) top.push(own);
+      return { scope: 'everyone', rows: top, total: rows.length };
+    } catch (e) { /* fall through to this device's history */ }
+  }
+  const history = (readLocal(KEY.runs) || []).map((r, i) => tidyRow('local-' + i, r, false)).filter((r) => r.sols > 0);
+  history.sort(order);
+  history.forEach((r, i) => { r.rank = i + 1; });
+  return { scope: 'device', rows: history.slice(0, 15), total: history.length };
+}

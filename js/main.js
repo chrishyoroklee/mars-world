@@ -7,7 +7,8 @@ import {
   emit, puff, flash, fireTracer, updateEffects, watchFrameRate, render,
 } from './world.js';
 import { MAT, makePlayer, makeStructure, makeGhost, makeCreature, pulseGlow, pickupGeo, spitGeo, spitMat } from './models.js';
-import { initAudio, toggleMute, sfx, updateMusic } from './audio.js';
+import { initAudio, toggleMute, sfx, updateMusic, setListener } from './audio.js';
+import { account, initAccount, onAccountChange, setCallsign, putSave, clearSave, submitRun, loadRankings } from './account.js';
 
 const $ = (id) => document.getElementById(id);
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -132,7 +133,7 @@ function damageStructure(s, dmg) {
   puff(s.pos.x, s.pos.y + 0.4, s.pos.z, 12, 6, 1.4, 2.6);
   flash(s.pos.x, s.pos.y + 2, s.pos.z, AMBER, 400);
   addShake(0.6, s.pos);
-  sfx.crash();
+  sfx.wreck(s.pos.x, s.pos.z);
   if (s.type === 'dome') { player.maxHp -= 25; player.hp = Math.min(player.hp, player.maxHp); }
   if (s === hub) gameOver('hub');
   else showBanner(s.def.name.toUpperCase() + ' LOST', '', 'alarm', 1.6);
@@ -174,6 +175,7 @@ function updateStructures(dt) {
         s.t -= 4;
         addOre(3);
         emit(s.pos.x, s.pos.y + 0.6, s.pos.z, ICE, 6, 3, 0.7);
+        sfx.haul(s.pos.x, s.pos.z);
       }
     } else if (s.type === 'turret') {
       s.cool -= dt;
@@ -194,8 +196,8 @@ function updateStructures(dt) {
           fireTracer(_a, _b, ICE, 0.05);
           emit(_a.x, _a.y, _a.z, ICE, 2, 2, 0.15);
           flash(_a.x, _a.y, _a.z, ICE, 45);
+          sfx.turret(s.pos.x, s.pos.z);
           damageEnemy(best, 9);
-          sfx.turret();
         }
       } else {
         s.head.rotation.y += dt * 0.4;
@@ -257,8 +259,9 @@ function tryPlace() {
   addStructure(buildSel, g.position.x, g.position.z, g.rotation.y);
   emit(g.position.x, g.position.y + 0.4, g.position.z, ICE, 24, 5, 0.6);
   puff(g.position.x, g.position.y + 0.2, g.position.z, 8, 3.5, 0.9, 1.8);
-  sfx.build();
+  sfx.build(g.position.x, g.position.z, buildSel);
   if (buildSel !== 'wall' || S.ore < def.cost) selectBuild(buildSel);
+  saveSoon();
 }
 
 // ---------------------------------------------------------------- creatures
@@ -274,8 +277,9 @@ function spawnEnemy(kindName) {
   enemies.push({
     kindName, kind, group, shell, legs, hp, r: kind.r, speed: kind.speed * rand(0.9, 1.1),
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: rand(0.5), flash: 0, rise: 0,
-    step: rand(6), dead: false, facing: 0,
+    step: rand(6), dead: false, facing: 0, call: rand(1.5, 6),
   });
+  sfx.emerge(x, z, kindName);
   puff(x, heightAt(x, z) + 0.2, z, 9, 2.5 * kind.scale, 0.7 * kind.scale, 2.2);
 }
 
@@ -294,7 +298,7 @@ function damageEnemy(e, dmg) {
   if (e.dead) return;
   e.hp -= dmg;
   e.flash = 0.09;
-  if (e.hp > 0) return;
+  if (e.hp > 0) { sfx.hit(e.pos.x, e.pos.z); return; }
   e.dead = true;
   S.kills++;
   const k = e.kind, y = e.pos.y + k.h * k.scale;
@@ -303,7 +307,7 @@ function damageEnemy(e, dmg) {
   puff(e.pos.x, e.pos.y + 0.3, e.pos.z, 4 * k.scale, 2, 0.6 * k.scale, 1.6);
   flash(e.pos.x, y + 0.5, e.pos.z, k.color, 60 * k.scale);
   if (e.kindName === 'brute') addShake(0.5, e.pos);
-  sfx.kill();
+  sfx.kill(e.pos.x, e.pos.z, e.kindName);
   const drops = e.kindName === 'brute' ? 5 : 1;
   for (let i = 0; i < drops; i++) dropOre(e.pos.x + rand(-1, 1) * (drops - 1) * 0.4, e.pos.z + rand(-1, 1) * (drops - 1) * 0.4, k.ore / drops);
   scene.remove(e.group);
@@ -313,9 +317,11 @@ function damageEnemy(e, dmg) {
 function strike(e) {
   const t = e.target;
   if (t === player) {
+    sfx.bite(e.pos.x, e.pos.z);
     hurtPlayer(e.kind.dmg);
     emit(player.pos.x, player.pos.y + 1.2, player.pos.z, e.kind.color, 8, 4, 0.3);
   } else {
+    sfx.maul(t.pos.x, t.pos.z, e.kindName === 'brute');
     damageStructure(t, e.kind.dmg);
   }
 }
@@ -330,6 +336,7 @@ function spit(e) {
   mesh.position.copy(_a);
   scene.add(mesh);
   spits.push({ mesh, vel, life: 3.5, dmg: e.kind.dmg });
+  sfx.spit(e.pos.x, e.pos.z);
 }
 
 function updateEnemies(dt) {
@@ -337,6 +344,8 @@ function updateEnemies(dt) {
     const e = enemies[i];
     if (e.dead) { enemies.splice(i, 1); continue; }
     e.rise = Math.min(1, e.rise + dt * 1.5);
+    e.call -= dt;
+    if (e.call <= 0) { e.call = rand(3, 9); sfx.voice(e.pos.x, e.pos.z, e.kindName); }
     e.think -= dt;
     if (e.think <= 0 || !e.target || e.target.dead) {
       e.target = pickTarget(e);
@@ -384,7 +393,9 @@ function updateEnemies(dt) {
         const bx = e.pos.x - b.x, bz = e.pos.z - b.z, d = Math.hypot(bx, bz), min = e.r + b.r;
         if (d < min && d > 1e-4) { e.pos.x += bx / d * (min - d); e.pos.z += bz / d * (min - d); }
       }
+      const stride = Math.floor(e.step / Math.PI);
       e.step += dt * e.speed * 2.4 / e.kind.scale;
+      if (e.kindName === 'brute' && Math.floor(e.step / Math.PI) !== stride) { sfx.stomp(e.pos.x, e.pos.z); addShake(0.07, e.pos); }
       if (Math.random() < dt * 2.5 * e.kind.scale) puff(e.pos.x, e.pos.y + 0.1, e.pos.z, 1, 0.6, 0.35 * e.kind.scale, 1.1, { alpha: 0.2 });
     }
 
@@ -423,6 +434,7 @@ function updateSpits(dt) {
       }
     }
     if (done) {
+      sfx.splash(m.x, m.z);
       emit(m.x, m.y, m.z, KIND.spitter.color, 12, 4, 0.4);
       scene.remove(p.mesh);
       spits.splice(i, 1);
@@ -484,7 +496,7 @@ function shoot() {
   player.cool = 1 / 7.5;
   let bestT = rayTerrain(camPos, camDir, 170);
   if (bestT < 0) bestT = 170;
-  let hit = null;
+  let hit = null, plate = false; // plate: the round struck one of our own structures
   for (const e of enemies) {
     if (e.dead) continue;
     const k = e.kind;
@@ -494,7 +506,7 @@ function shoot() {
   for (const s of structures) {
     if (s.dead) continue;
     const t = raySphere(camPos, camDir, s.pos.x, s.pos.y + s.def.h * 0.45, s.pos.z, s.r * 0.95);
-    if (t > CAM_DIST * 0.6 && t < bestT) { bestT = t; hit = null; }
+    if (t > CAM_DIST * 0.6 && t < bestT) { bestT = t; hit = null; plate = true; }
   }
   _b.copy(camPos).addScaledVector(camDir, bestT);
   const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
@@ -508,17 +520,19 @@ function shoot() {
   if (hit) {
     emit(_b.x, _b.y, _b.z, hit.kind.color, 7, 5, 0.35);
     damageEnemy(hit, 12);
-    sfx.hit();
     const ch = $('crosshair');
     ch.classList.add('hit');
     clearTimeout(shoot.timer);
     shoot.timer = setTimeout(() => ch.classList.remove('hit'), 90);
   } else if (bestT < 169) {
+    if (plate) sfx.clank(_b.x, _b.z);
+    else sfx.dirt(_b.x, _b.z);
     puff(_b.x, _b.y + 0.1, _b.z, 2, 1.2, 0.3, 0.9, { rise: 1.2 });
     emit(_b.x, _b.y, _b.z, AMBER, 2, 3, 0.2);
   }
 }
 
+let alarmIn = 0; // seconds until the next low-suit warning tone
 function updatePlayer(dt) {
   player.yaw -= ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * 2.3 * dt;
   player.pitch = clamp(player.pitch + ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * 1.4 * dt, -1.05, 0.62);
@@ -549,7 +563,7 @@ function updatePlayer(dt) {
   const ground = heightAt(player.pos.x, player.pos.z);
   if (player.grounded) {
     player.pos.y = ground;
-    if (input.jump) { player.vy = 7; player.grounded = false; }
+    if (input.jump) { player.vy = 7; player.grounded = false; sfx.jump(); }
   } else {
     player.vy -= 11 * dt; // Mars-light gravity: jumps hang
     player.pos.y += player.vy * dt;
@@ -573,6 +587,12 @@ function updatePlayer(dt) {
 
   player.cool -= dt;
   player.hurt = Math.max(0, player.hurt - dt);
+  if (player.hp < player.maxHp * 0.3) {
+    alarmIn -= dt;
+    if (alarmIn <= 0) { alarmIn = 1.5; sfx.alarm(); }
+  } else {
+    alarmIn = 0;
+  }
   if (buildSel) {
     if (input.firePressed) tryPlace();
   } else if (input.fire && player.cool <= 0) {
@@ -587,7 +607,7 @@ function updatePlayer(dt) {
     if (Math.floor(player.stride / Math.PI) !== before) {
       // Each footfall lifts a little dust.
       puff(player.pos.x, player.pos.y + 0.08, player.pos.z, 2, 0.7, 0.28, 1.1, { alpha: 0.24 });
-      sfx.step();
+      sfx.step(sprint);
     }
   }
   const swing = moving ? Math.sin(player.stride) * 0.75 : 0;
@@ -667,6 +687,7 @@ function nightRoster(sol) {
 
 function startNight(early) {
   if (S.phase !== 'day' || S.screen !== 'playing') return;
+  saveNow(); // dusk checkpoint: leaving during the night comes back to here
   if (early && S.timer > 2) addOre(Math.floor(S.timer / 2));
   S.phase = 'night';
   S.queue = nightRoster(S.sol);
@@ -687,6 +708,7 @@ function startDay() {
   planNight();
   showBanner('SOL ' + pad2(S.sol), 'NIGHT HELD · +' + bonus + ' ORE', '', 3);
   sfx.dawn();
+  saveNow();
 }
 
 function updatePhase(dt) {
@@ -707,6 +729,56 @@ function updatePhase(dt) {
   if (!S.queue.length && !enemies.length) startDay();
 }
 
+// ---------------------------------------------------------------- saved runs
+
+const r2 = (n) => Math.round(n * 100) / 100;
+
+/** The run as plain data. Only taken by day, so a saved run always resumes in a build phase. */
+function snapshot() {
+  return {
+    v: 1, sol: S.sol, ore: Math.floor(S.ore), timer: r2(Math.max(0, S.timer)), dayT: r2(S.dayT),
+    kills: S.kills, built: S.built, bearings: S.bearings.map(r2),
+    hp: Math.ceil(player.hp), px: r2(player.pos.x), pz: r2(player.pos.z), yaw: r2(player.yaw),
+    structures: structures.filter((s) => !s.dead).map((s) => [s.type, r2(s.pos.x), r2(s.pos.z), r2(s.yaw), Math.ceil(s.hp)]),
+  };
+}
+
+let saveTimer = 0;
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  if ((S.screen !== 'playing' && S.screen !== 'paused') || S.phase !== 'day' || !hub || hub.dead || player.hp <= 0) return;
+  putSave(snapshot());
+}
+/** Save shortly, so a burst of placements becomes one write. */
+function saveSoon() {
+  if (!saveTimer) saveTimer = setTimeout(saveNow, 1500);
+}
+
+/** Check a stored run and return it in a safe, complete form, or null if it cannot be used. */
+function readSave(raw) {
+  if (!raw || raw.v !== 1 || !Array.isArray(raw.structures) || raw.structures.length > 800) return null;
+  const num = (v, lo, hi, fallback) => (Number.isFinite(v) ? clamp(v, lo, hi) : fallback);
+  const list = [];
+  let hubs = 0;
+  for (const row of raw.structures) {
+    if (!Array.isArray(row) || !Object.hasOwn(STRUCT, row[0])) continue;
+    const def = STRUCT[row[0]];
+    if (!Number.isFinite(row[1]) || !Number.isFinite(row[2]) || Math.hypot(row[1], row[2]) > BUILD_RADIUS + 1) continue;
+    if (row[0] === 'hub' && hubs++) continue;
+    list.push([row[0], row[0] === 'hub' ? 0 : row[1], row[0] === 'hub' ? 0 : row[2], num(row[3], -7, 7, 0), num(row[4], 1, def.hp, def.hp)]);
+  }
+  if (hubs !== 1) return null;
+  return {
+    sol: Math.floor(num(raw.sol, 1, 9999, 1)), ore: Math.floor(num(raw.ore, 0, 1e6, 0)),
+    timer: num(raw.timer, 0, 60, 0), dayT: num(raw.dayT, 0, 1, 0),
+    kills: Math.floor(num(raw.kills, 0, 1e7, 0)), built: Math.floor(num(raw.built, 0, 1e5, 0)),
+    bearings: Array.isArray(raw.bearings) ? raw.bearings.filter(Number.isFinite).slice(0, 3) : [],
+    hp: num(raw.hp, 1, 1e4, 100), px: num(raw.px, -WORLD_RADIUS, WORLD_RADIUS, 3), pz: num(raw.pz, -WORLD_RADIUS, WORLD_RADIUS, -11),
+    yaw: num(raw.yaw, -1e3, 1e3, 0.25), structures: list,
+  };
+}
+
 // ---------------------------------------------------------------- screens
 
 let bannerTimer = 0;
@@ -724,6 +796,14 @@ function setScreen(name) {
   $('over').hidden = name !== 'over';
   $('hud').hidden = name === 'menu' || name === 'over';
   document.body.classList.toggle('playing', name === 'playing');
+  if (name === 'playing') closeRanks();
+  if (name === 'paused') {
+    if (document.pointerLockElement) document.exitPointerLock(); // give the cursor back for the buttons
+    saveNow();
+    $('pause-save').textContent = S.phase === 'day'
+      ? 'Run saved. You can leave and pick it up again from the menu.'
+      : 'Nights are not saved part-way. If you leave now, you come back at dusk of sol ' + pad2(S.sol) + ', before this night began.';
+  }
 }
 
 function clearWorld() {
@@ -734,36 +814,70 @@ function clearWorld() {
   structures.length = enemies.length = pickups.length = spits.length = 0;
 }
 
-function resetGame() {
+function resetGame(save) {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
   clearWorld();
   Object.assign(S, { phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, night: 0, ore: 100, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0 });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
-  player.pos.y = heightAt(3, -11);
+  S.bearings = [];
+  if (save) {
+    for (const [type, x, z, yaw, hp] of save.structures) {
+      const s = addStructure(type, x, z, yaw); // a dome raises the suit's capacity as it is added
+      s.rise = 1;
+      s.hp = hp;
+      if (type === 'hub') hub = s;
+    }
+    // Resume in daylight with at least a short build window, the sun where it was.
+    const timer = Math.max(15, save.timer), sunAt = Math.min(0.8, save.dayT);
+    Object.assign(S, { sol: save.sol, ore: save.ore, kills: save.kills, built: save.built, timer, dayLen: timer, dayFrom: sunAt, dayT: sunAt, bearings: save.bearings });
+    player.hp = clamp(save.hp, 20, player.maxHp);
+    player.pos.set(save.px, 0, save.pz);
+    player.yaw = save.yaw;
+  } else {
+    hub = addStructure('hub', 0, 0, 0);
+  }
+  player.pos.y = heightAt(player.pos.x, player.pos.z);
   body.group.position.copy(player.pos);
   body.group.rotation.y = player.yaw + Math.PI;
-  hub = addStructure('hub', 0, 0, 0);
   if (buildSel) selectBuild(buildSel);
-  planNight();
+  if (!S.bearings.length) planNight();
 }
 
-function startGame() {
+/** Start a run: a fresh one, or the saved one when `save` (from readSave) is given. */
+function startGame(save) {
   initAudio();
-  resetGame();
+  resetGame(save || null);
   setScreen('playing');
-  showBanner('SOL 01', 'BUILD BEFORE DUSK · CONTACT ' + S.bearings.map(compassName).join(' · '), '', 4);
+  const contact = 'CONTACT ' + S.bearings.map(compassName).join(' · ');
+  if (save) {
+    showBanner('SOL ' + pad2(S.sol), 'RUN RESTORED · ' + contact, '', 4);
+  } else {
+    showBanner('SOL 01', 'BUILD BEFORE DUSK · ' + contact, '', 4);
+    saveNow();
+  }
   grabMouse();
   canvas.focus();
+}
+
+function quitToMenu() {
+  saveNow();
+  if (document.pointerLockElement) document.exitPointerLock();
+  resetGame();
+  setScreen('menu');
+  renderAccount();
 }
 
 function gameOver(why) {
   if (S.screen === 'over') return;
   const held = S.sol - 1;
-  let best = held;
-  try {
-    best = Math.max(held, Number(localStorage.getItem('rf-best-sols')) || 0);
-    localStorage.setItem('rf-best-sols', String(best));
-  } catch (e) { /* storage is optional */ }
+  const record = held > account.bestSols || (held > 0 && held === account.bestSols && S.kills > account.bestKills);
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  clearSave(); // the run is over: there is nothing to continue
+  submitRun({ sols: held, kills: S.kills, built: S.built });
+  const best = account.bestSols;
   $('over-title').textContent = why === 'hub' ? 'Outpost lost' : 'Suit breached';
   $('over-why').textContent = why === 'hub'
     ? 'The command hub went dark on night ' + S.sol + '. Next time, put barriers and turrets between it and the contact bearing.'
@@ -775,6 +889,106 @@ function gameOver(why) {
   setScreen('over');
   if (document.pointerLockElement) document.exitPointerLock();
   sfx.crash();
+  showRank(record ? 'NEW PERSONAL BEST' : '');
+}
+
+// ---------------------------------------------------------------- pilot, saves and rankings on screen
+
+let heldSave = null; // the saved run, checked and ready to load
+let eraseArmedUntil = 0;
+
+function renderAccount() {
+  const field = $('callsign');
+  if (document.activeElement !== field) field.value = account.callsign;
+  const status = $('acct-status');
+  const synced = account.mode === 'cloud' && account.canWrite;
+  status.classList.toggle('on', synced);
+  setText(status, account.mode === 'checking' ? 'CHECKING SIGN-IN…'
+    : synced ? 'SIGNED IN WITH CLAUDE · YOUR RUN AND BEST SCORE SAVE TO YOUR ACCOUNT, AND YOUR CALLSIGN SHOWS ON THE RANKINGS'
+    : account.mode === 'cloud' ? 'SIGNED IN WITH VIEW ACCESS · YOUR RUN SAVES IN THIS BROWSER ONLY'
+    : 'GUEST · YOUR RUN SAVES IN THIS BROWSER ONLY');
+  $('acct-best').hidden = !account.runs;
+  setText($('acct-best'), account.runs ? 'BEST ' + pad2(account.bestSols) + ' SOLS · ' + account.runs + (account.runs === 1 ? ' RUN' : ' RUNS') : '');
+  heldSave = readSave(account.save);
+  const go = $('btn-continue'), fresh = $('btn-start');
+  go.hidden = !heldSave;
+  if (heldSave) setText(go, 'CONTINUE SOL ' + pad2(heldSave.sol));
+  fresh.classList.toggle('alt', !!heldSave);
+  const armed = heldSave && performance.now() < eraseArmedUntil;
+  setText(fresh, armed ? 'ERASE SAVED RUN? PRESS AGAIN' : heldSave ? 'NEW RUN' : 'DEPLOY TO SURFACE');
+}
+
+function newRun() {
+  // A second press within a few seconds confirms replacing the saved run.
+  if (heldSave && performance.now() > eraseArmedUntil) {
+    eraseArmedUntil = performance.now() + 6000;
+    renderAccount();
+    setTimeout(renderAccount, 6100);
+    return;
+  }
+  eraseArmedUntil = 0;
+  startGame();
+}
+
+function commitCallsign() {
+  const field = $('callsign');
+  const ok = setCallsign(field.value);
+  $('callsign-note').hidden = !!ok;
+  field.value = account.callsign;
+}
+
+let rankAsk = 0;
+/** Under the game-over tally: a record note, then the pilot's place on the shared board once it is known. */
+function showRank(note) {
+  const el = $('over-rank');
+  const ask = ++rankAsk;
+  el.textContent = note;
+  if (account.mode !== 'cloud' || !account.canWrite) return;
+  loadRankings().then(({ scope, rows, total }) => {
+    const own = rows.find((r) => r.me);
+    if (ask !== rankAsk || scope !== 'everyone' || !own) return;
+    el.textContent = (note ? note + ' · ' : '') + 'RANK ' + pad2(own.rank) + ' OF ' + pad2(total);
+  });
+}
+
+function closeRanks() {
+  $('ranks').hidden = true;
+}
+
+function openRanks() {
+  const ask = ++rankAsk;
+  $('ranks').hidden = false;
+  $('ranks-rows').replaceChildren();
+  $('ranks-scope').textContent = 'Reading the board…';
+  $('ranks-you').textContent = '';
+  $('btn-ranks-close').focus();
+  loadRankings().then(({ scope, rows }) => {
+    if (ask !== rankAsk) return;
+    $('ranks-scope').textContent = !rows.length ? 'No runs on the board yet. Hold the outpost through one night to post the first.'
+      : scope === 'everyone' ? 'Every pilot’s best run: most sols held, then most kills.'
+      : account.sharedBoard ? 'The shared board could not be reached. These are the runs from this browser.'
+      : 'Runs from this browser. The shared board appears when the game is opened in Claude by a signed-in pilot.';
+    const body = $('ranks-rows');
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      if (r.me) tr.className = 'me';
+      const cell = (text, cls) => {
+        const td = document.createElement('td');
+        if (cls) td.className = cls;
+        td.textContent = text; // callsigns are other players' text: never markup
+        tr.appendChild(td);
+      };
+      cell(pad2(r.rank), 'num');
+      cell(r.me ? r.name + ' (YOU)' : r.name, 'name');
+      cell(String(r.sols), 'num');
+      cell(String(r.kills), 'num');
+      cell(String(r.built), 'num');
+      body.appendChild(tr);
+    }
+    const posts = account.mode === 'cloud' && account.canWrite;
+    $('ranks-you').textContent = (account.runs ? 'Your best: ' + account.bestSols + ' sols. ' : '')
+      + (scope === 'everyone' && !posts ? 'You can read this board, but your access to this page does not let you post to it.' : '');
+  });
 }
 
 // ---------------------------------------------------------------- input
@@ -818,6 +1032,14 @@ function resume() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (e.target === $('callsign')) {
+    if (e.code === 'Enter' || e.code === 'Escape') e.target.blur();
+    return; // typing a callsign is not game input
+  }
+  if (!$('ranks').hidden) {
+    if (e.code === 'Escape') closeRanks();
+    return;
+  }
   if (S.screen === 'playing' && /^(Space|Arrow|Enter|Tab)/.test(e.code)) e.preventDefault();
   if (e.repeat) return;
   keys[e.code] = true;
@@ -829,13 +1051,14 @@ window.addEventListener('keydown', (e) => {
   }
   if (S.screen !== 'playing') return;
   const digit = /^Digit([1-4])$/.exec(e.code);
-  if (digit) selectBuild(BUILD_ORDER[digit[1] - 1]);
+  if (digit) { selectBuild(BUILD_ORDER[digit[1] - 1]); sfx.select(); }
   else if (e.code === 'KeyQ' || e.code === 'Escape') { if (buildSel) selectBuild(buildSel); }
-  else if (e.code === 'KeyR') ghostTurn += Math.PI / 4;
+  else if (e.code === 'KeyR') { ghostTurn += Math.PI / 4; if (buildSel) sfx.rotate(); }
   else if (e.code === 'Enter') startNight(true);
   else if (e.code === 'Space') input.jump = true;
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('pagehide', saveNow);
 window.addEventListener('blur', () => {
   for (const k in keys) keys[k] = false;
   input.fire = false;
@@ -913,14 +1136,21 @@ fireBtn.addEventListener('touchcancel', fireUp);
 $('t-jump').addEventListener('touchstart', (e) => { e.preventDefault(); input.jump = true; }, { passive: false });
 
 function press(id, fn) {
-  $(id).addEventListener('click', (e) => { e.currentTarget.blur(); fn(); });
+  $(id).addEventListener('click', (e) => { e.currentTarget.blur(); initAudio(); sfx.click(); fn(); });
 }
-press('btn-start', startGame);
-press('btn-again', startGame);
+press('btn-start', newRun);
+press('btn-continue', () => { if (heldSave) startGame(heldSave); });
+press('btn-again', () => startGame());
 press('btn-resume', resume);
+press('btn-quit', quitToMenu);
+press('btn-ranks', openRanks);
+press('btn-ranks-over', openRanks);
+press('btn-ranks-close', closeRanks);
+$('callsign').addEventListener('change', commitCallsign);
+$('callsign').addEventListener('input', () => { $('callsign-note').hidden = true; });
 press('start-night', () => { startNight(true); canvas.focus(); });
 for (const el of document.querySelectorAll('.slot')) {
-  el.addEventListener('click', () => { el.blur(); if (S.screen === 'playing') selectBuild(el.dataset.type); canvas.focus(); });
+  el.addEventListener('click', () => { el.blur(); if (S.screen === 'playing') { selectBuild(el.dataset.type); sfx.select(); } canvas.focus(); });
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && S.screen === 'playing') setScreen('paused');
@@ -1075,6 +1305,7 @@ function frame(now) {
   setEnvironment(S.screen === 'menu' ? 0.9 : S.dayT, S.night, clock);
   pulseGlow(clock, S.night);
   updateEffects(dt, clock);
+  setListener(camera.position.x, camera.position.z, player.yaw);
   updateMusic({
     night: S.night,
     threat: S.phase === 'night' ? clamp((enemies.length + S.queue.length * 0.3) / 14, 0, 1) : 0,
@@ -1086,7 +1317,10 @@ function frame(now) {
 
 resetGame();
 setScreen('menu');
+onAccountChange(() => { if (S.screen === 'menu') renderAccount(); });
+renderAccount();
+initAccount();
 requestAnimationFrame(frame);
 
 // Handy when testing from the browser console.
-window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, hurtPlayer, tick: update };
+window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, hurtPlayer, tick: update, account, saveNow };

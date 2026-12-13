@@ -4,6 +4,7 @@
 let ctx = null;
 let master = null;
 let sfxBus = null;
+let sfxVerb = null;
 let musicBus = null;
 let noiseBuf = null;
 let muted = false;
@@ -21,18 +22,34 @@ export function initAudio() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC();
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -16;
-    comp.ratio.value = 4;
-    comp.connect(ctx.destination);
+    // Only a safety limiter sits on the output. A heavier compressor here would flatten the crack of
+    // a shot into a dull thud, so the effects reach it untouched and only the score is compressed.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.knee.value = 3;
+    limiter.ratio.value = 14;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.12;
+    limiter.connect(ctx.destination);
     master = ctx.createGain();
-    master.connect(comp);
+    master.connect(limiter);
     sfxBus = ctx.createGain();
-    sfxBus.gain.value = 0.24;
+    sfxBus.gain.value = 0.42;
     sfxBus.connect(master);
+    // A short, dark echo for the effects: open ground with hills a long way off.
+    sfxVerb = ctx.createConvolver();
+    sfxVerb.buffer = impulse(1.7, 3.2);
+    const verbLP = ctx.createBiquadFilter();
+    verbLP.type = 'lowpass';
+    verbLP.frequency.value = 2600;
+    sfxVerb.connect(verbLP).connect(sfxBus);
+    const scoreComp = ctx.createDynamicsCompressor();
+    scoreComp.threshold.value = -16;
+    scoreComp.ratio.value = 4;
+    scoreComp.connect(master);
     musicBus = ctx.createGain();
     musicBus.gain.value = 0;
-    musicBus.connect(master);
+    musicBus.connect(scoreComp);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -50,21 +67,490 @@ export function toggleMute() {
 
 // ---------------------------------------------------------------- effects
 
-function tone(type, f0, f1, dur, vol, delay = 0, dest = sfxBus) {
-  if (!ctx || muted) return;
-  const t = ctx.currentTime + delay;
-  const osc = ctx.createOscillator();
-  const g = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(f0, t);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-  g.gain.setValueAtTime(vol, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  osc.connect(g).connect(dest);
-  osc.start(t);
-  osc.stop(t + dur + 0.02);
+// Every effect is built from a few layers (a transient, a body, a tail), varied a little each time so
+// repeats never sound stamped out. Effects with a place in the world are heard from the camera:
+// quieter, duller, later and more echoing with distance, and panned to the side they come from.
+
+const L = { x: 0, z: 0, rx: 1, rz: 0 }; // where the listener is, and which way is "right"
+
+/** Tell the sound engine where the listener is. `yaw` is the view heading in radians. */
+export function setListener(x, z, yaw) {
+  L.x = x; L.z = z;
+  L.rx = Math.cos(yaw); L.rz = -Math.sin(yaw);
 }
 
+const lastAt = Object.create(null);
+/** True at most once per `gap` seconds for each name: keeps a crowd from becoming a wall of noise. */
+function allow(name, gap) {
+  const t = ctx.currentTime;
+  if (t - (lastAt[name] || -9) < gap) return false;
+  lastAt[name] = t;
+  return true;
+}
+
+/**
+ * Open a voice. Returns { in, t } to build layers into, or null when it would be inaudible.
+ * With x and z the voice sits at that spot in the world; without them it is in the helmet.
+ * Big, low sounds carry further: give them a longer `reach`.
+ */
+function voiceAt(vol, x, z, wet = 0.12, reach = 16) {
+  if (!ctx || muted) return null;
+  let gain = vol, pan = 0, cut = 0, delay = 0;
+  if (x !== undefined) {
+    const dx = x - L.x, dz = z - L.z, d = Math.hypot(dx, dz);
+    gain *= 1 / (1 + (d / reach) ** 2); // `reach`: the distance at which it has lost half its level
+    if (gain < 0.004) return null;
+    if (d > 0.5) pan = Math.max(-1, Math.min(1, (dx * L.rx + dz * L.rz) / d)) * Math.min(1, d / 6) * 0.85;
+    if (d > 3) cut = 17000 / (1 + d / 20); // thin air eats the top end
+    delay = Math.min(0.3, d / 300);
+    wet = Math.min(0.6, wet + d / 110);
+  }
+  const g = ctx.createGain();
+  g.gain.value = gain;
+  let node = g;
+  if (cut) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = cut;
+    node.connect(lp);
+    node = lp;
+  }
+  if (pan && ctx.createStereoPanner) {
+    const p = ctx.createStereoPanner();
+    p.pan.value = pan;
+    node.connect(p);
+    node = p;
+  }
+  node.connect(sfxBus);
+  const send = ctx.createGain();
+  send.gain.value = wet;
+  node.connect(send).connect(sfxVerb);
+  return { in: g, t: ctx.currentTime + delay };
+}
+
+/** A pitched layer: glides from f0 to f1 and dies away over `dur`. */
+function osc(v, at, type, f0, f1, dur, vol, attack = 0.003) {
+  const t = v.t + at;
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(18, f1), t + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(v.in);
+  o.start(t);
+  o.stop(t + dur + 0.03);
+  return { o, g };
+}
+
+/** A noise layer through one filter, which can sweep from f0 to f1. */
+function hiss(v, at, dur, vol, type, f0, q = 0.8, f1 = 0, attack = 0.003) {
+  const t = v.t + at;
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuf;
+  src.loop = true;
+  const f = ctx.createBiquadFilter();
+  f.type = type;
+  f.Q.value = q;
+  f.frequency.setValueAtTime(f0, t);
+  if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f).connect(g).connect(v.in);
+  src.start(t, Math.random() * 1.5);
+  src.stop(t + dur + 0.03);
+  return g;
+}
+
+/** A few milliseconds of bright noise: the edge on anything hard. */
+function tick(v, at, vol, freq = 3500) {
+  hiss(v, at, 0.012, vol, 'highpass', freq, 0.7, 0, 0.0008);
+}
+
+/** Struck metal: a stack of partials that are not multiples of each other, the high ones dying first. */
+function metal(v, at, base, dur, vol) {
+  for (const [mult, level, life] of [[1, 1, 1], [1.51, 0.6, 0.8], [2.09, 0.5, 0.62], [2.83, 0.36, 0.46], [3.97, 0.26, 0.32], [5.43, 0.16, 0.2]]) {
+    const f = base * mult * rand(0.995, 1.005);
+    if (f < 14000) osc(v, at, 'sine', f, f * 0.994, dur * life, vol * level, 0.001);
+  }
+}
+
+/** Wobble a layer's loudness: growls, rattles, flutter. */
+function tremble(layer, v, at, dur, rate, depth) {
+  const t = v.t + at;
+  const l = ctx.createOscillator();
+  l.type = 'square';
+  l.frequency.value = rate;
+  const d = ctx.createGain();
+  d.gain.value = depth;
+  const am = ctx.createGain();
+  am.gain.value = 1 - depth;
+  l.connect(d).connect(am.gain);
+  layer.g.disconnect();
+  layer.g.connect(am).connect(v.in);
+  l.start(t);
+  l.stop(t + dur + 0.03);
+}
+
+/** A run of dry clicks, the sound an exoskeleton makes. */
+function rattle(v, at, count, rate, freq, vol) {
+  for (let i = 0; i < count; i++) {
+    const when = at + i / rate + rand(0, 0.006);
+    hiss(v, when, rand(0.01, 0.018), vol * rand(0.6, 1), 'bandpass', freq * rand(0.85, 1.2), 9, 0, 0.001);
+  }
+}
+
+let stepSide = 1;
+let lastKind = '';
+
+export const sfx = {
+  // ---- the rifle and the turrets
+  shoot() {
+    const v = voiceAt(0.8, undefined, undefined, 0.2);
+    if (!v) return;
+    const k = rand(0.93, 1.07);
+    tick(v, 0, 0.9, 4200);                                        // the crack of the round leaving
+    hiss(v, 0, 0.075, 0.85, 'bandpass', 1900 * k, 0.7);           // muzzle blast
+    hiss(v, 0, 0.17, 0.6, 'lowpass', 1100, 0.6, 180);             // the body of the report
+    osc(v, 0, 'sine', 170 * k, 46, 0.13, 0.9);                    // chest thump
+    osc(v, 0, 'triangle', 340 * k, 95, 0.05, 0.3);
+    hiss(v, 0.02, 0.55, 0.13, 'lowpass', 1500, 0.5, 260, 0.02);   // the report rolling off across the plain
+    tick(v, 0.058, 0.22, 2600);                                   // the action cycling
+    metal(v, 0.06, 1750 * k, 0.05, 0.05);
+  },
+  turret(x, z) {
+    if (!ctx || !allow('turret', 0.045)) return;
+    const v = voiceAt(0.6, x, z, 0.22, 22);
+    if (!v) return;
+    const k = rand(0.9, 1.1);
+    tick(v, 0, 0.7, 3000);
+    hiss(v, 0, 0.09, 0.8, 'bandpass', 1050 * k, 0.8);
+    hiss(v, 0, 0.2, 0.55, 'lowpass', 800, 0.6, 140);
+    osc(v, 0, 'sine', 118 * k, 38, 0.18, 1);                      // a heavier, slower gun than the rifle
+    hiss(v, 0.02, 0.5, 0.1, 'lowpass', 1100, 0.5, 220, 0.02);
+    osc(v, 0.05, 'sawtooth', 620, 380, 0.07, 0.04);               // the breech motor
+  },
+
+  // ---- rounds arriving
+  hit(x, z) {
+    if (!ctx || !allow('hit', 0.03)) return;
+    const v = voiceAt(2, x, z);
+    if (!v) return;
+    hiss(v, 0, 0.05, 0.9, 'lowpass', 750, 0.8);                   // the thud into the body
+    hiss(v, 0, 0.03, 0.5, 'bandpass', rand(2800, 3800), 3.5);     // shell cracking
+    hiss(v, 0.01, 0.09, 0.4, 'bandpass', 1000, 2, 320);           // something wet behind it
+  },
+  dirt(x, z) {
+    if (!ctx || !allow('dirt', 0.04)) return;
+    const v = voiceAt(1.8, x, z);
+    if (!v) return;
+    hiss(v, 0, 0.07, 0.8, 'lowpass', 520, 0.7);
+    hiss(v, 0.01, 0.16, 0.2, 'bandpass', rand(2000, 3000), 0.5);  // grit thrown up
+    if (Math.random() < 0.18) {                                   // now and then one skips off a stone
+      const f = rand(1900, 3100);
+      osc(v, 0.01, 'sine', f, f * rand(0.35, 0.55), rand(0.25, 0.45), 0.14, 0.005);
+    }
+  },
+  clank(x, z) {
+    if (!ctx || !allow('clank', 0.05)) return;
+    const v = voiceAt(0.6, x, z);
+    if (!v) return;
+    tick(v, 0, 0.5, 3000);
+    metal(v, 0, rand(900, 1500), 0.22, 0.35);
+  },
+
+  // ---- the things that come at night
+  emerge(x, z, kind) {
+    if (!ctx || !allow('emerge', 0.12)) return;
+    const big = kind === 'brute';
+    const v = voiceAt(big ? 1.2 : 2.4, x, z, 0.2, 45);
+    if (!v) return;
+    hiss(v, 0, big ? 1.3 : 0.7, 0.8, 'lowpass', big ? 110 : 170, 0.9, 0, big ? 0.5 : 0.25); // ground heaving
+    hiss(v, 0.1, 0.6, 0.25, 'bandpass', 2100, 0.5, 900, 0.2);                               // stones sliding off
+    if (big) sfx.voice(x, z, kind, true);
+    else rattle(v, 0.35, 6, 26, 3100, 0.3);
+  },
+  /** A creature calling: clicks from crawlers, a wet gargle from spitters, a growl from brutes. */
+  voice(x, z, kind, force) {
+    if (!ctx || (!force && (!allow('voice', 0.22) || (kind === lastKind && !allow('voice-' + kind, 0.5))))) return;
+    lastKind = kind;
+    const v = voiceAt(kind === 'brute' ? 1 : kind === 'spitter' ? 1.6 : 3, x, z, 0.18, kind === 'brute' ? 35 : 18);
+    if (!v) return;
+    if (kind === 'brute') {
+      const f = rand(52, 68), dur = rand(0.8, 1.2);
+      const lp = hissless(v);
+      const a = osc(lp, 0, 'sawtooth', f * 1.25, f * 0.8, dur, 0.9, 0.12);
+      osc(lp, 0, 'sawtooth', f * 1.25 * 1.5, f * 0.8 * 1.48, dur, 0.4, 0.15);
+      tremble(a, lp, 0, dur, rand(17, 24), 0.55);
+      hiss(v, 0, dur, 0.3, 'bandpass', 420, 1.2, 250, 0.15);
+    } else if (kind === 'spitter') {
+      const dur = rand(0.35, 0.55);
+      const a = osc(v, 0, 'sawtooth', rand(210, 260), rand(150, 180), dur, 0.25, 0.04);
+      tremble(a, v, 0, dur, rand(28, 36), 0.7);
+      hiss(v, 0, dur, 0.5, 'bandpass', rand(1300, 1700), 2.2, 800, 0.05);
+      rattle(v, 0.05, 4, 20, 2200, 0.25);
+    } else {
+      rattle(v, 0, Math.floor(rand(5, 10)), rand(22, 34), rand(2900, 4300), 0.6);
+      if (Math.random() < 0.4) osc(v, 0, 'square', rand(1500, 2100), rand(900, 1200), 0.12, 0.05, 0.02); // a thin squeal
+    }
+  },
+  bite(x, z) {
+    if (!ctx || !allow('bite', 0.06)) return;
+    const v = voiceAt(0.8, x, z);
+    if (!v) return;
+    tick(v, 0, 0.8, 2600);
+    hiss(v, 0, 0.04, 0.8, 'bandpass', 2300, 4);                   // mandibles closing
+    hiss(v, 0.005, 0.09, 0.7, 'lowpass', 420, 0.8);
+  },
+  /** Claws or acid on a wall, a turret, the hub. */
+  maul(x, z, heavy) {
+    if (!ctx || !allow('maul', 0.07)) return;
+    const v = voiceAt(heavy ? 0.7 : 0.45, x, z, 0.2);
+    if (!v) return;
+    tick(v, 0, 0.6, 2500);
+    metal(v, 0, rand(heavy ? 170 : 330, heavy ? 260 : 560), heavy ? 0.6 : 0.32, 0.5);  // the plating ringing
+    osc(v, 0, 'sine', heavy ? 90 : 130, 45, 0.14, 0.8);
+    hiss(v, 0.03, 0.16, 0.22, 'bandpass', rand(2600, 3600), 7);                        // a scrape along it
+  },
+  spit(x, z) {
+    if (!ctx || !allow('spit', 0.08)) return;
+    const v = voiceAt(0.9, x, z);
+    if (!v) return;
+    osc(v, 0, 'sine', 520, 130, 0.09, 0.6, 0.01);
+    hiss(v, 0, 0.11, 0.7, 'bandpass', 1250, 1.6, 600, 0.01);
+    hiss(v, 0.03, 0.22, 0.2, 'highpass', 4200, 0.7, 0, 0.03);
+  },
+  splash(x, z) {
+    if (!ctx || !allow('splash', 0.06)) return;
+    const v = voiceAt(0.9, x, z);
+    if (!v) return;
+    hiss(v, 0, 0.07, 0.8, 'lowpass', 650, 1);                                          // the slap
+    hiss(v, 0.02, 0.6, 0.3, 'highpass', 3600, 0.7, 0, 0.04);                           // then it eats in
+    for (let i = 0; i < 7; i++) tick(v, rand(0.05, 0.5), rand(0.1, 0.3), rand(4000, 7000));
+  },
+  kill(x, z, kind) {
+    if (!ctx || (kind !== 'brute' && !allow('kill', 0.04))) return;
+    const big = kind === 'brute';
+    const v = voiceAt(big ? 1.1 : 2.1, x, z, 0.22, big ? 35 : 20);
+    if (!v) return;
+    if (big) {
+      const lp = hissless(v);
+      const a = osc(lp, 0, 'sawtooth', 120, 38, 1.3, 0.9, 0.05);                       // a long falling bellow
+      tremble(a, lp, 0, 1.3, 21, 0.5);
+      osc(v, 0.55, 'sine', 70, 28, 0.6, 1);                                            // the body coming down
+      hiss(v, 0.55, 0.7, 0.8, 'lowpass', 300, 0.8, 90);
+      for (let i = 0; i < 6; i++) hiss(v, 0.5 + rand(0, 0.5), 0.05, 0.4, 'bandpass', rand(1800, 3600), 4);
+      return;
+    }
+    const f = kind === 'spitter' ? rand(700, 900) : rand(1100, 1500);
+    const a = osc(v, 0, 'sawtooth', f, f * 0.3, 0.26, 0.22, 0.01);                     // a shriek that drops away
+    tremble(a, v, 0, 0.26, rand(34, 46), 0.6);
+    hiss(v, 0, 0.2, 0.8, 'lowpass', 700, 1, 200);                                      // the shell giving way
+    for (let i = 0; i < 4; i++) hiss(v, rand(0.01, 0.18), 0.03, 0.5, 'bandpass', rand(2200, 4200), 4);
+    if (kind === 'spitter') hiss(v, 0.05, 0.4, 0.2, 'highpass', 3500, 0.7, 0, 0.05);
+  },
+  /** A brute's footfall. */
+  stomp(x, z) {
+    if (!ctx || !allow('stomp', 0.12)) return;
+    const v = voiceAt(1, x, z, 0.2, 30);
+    if (!v) return;
+    osc(v, 0, 'sine', 58, 30, 0.24, 1);
+    hiss(v, 0, 0.2, 0.7, 'lowpass', 190, 0.8);
+    hiss(v, 0.03, 0.2, 0.12, 'bandpass', 1800, 0.5);
+  },
+
+  // ---- building
+  select() {
+    const v = voiceAt(0.35);
+    if (!v) return;
+    tick(v, 0, 0.5, 3000);
+    osc(v, 0, 'sine', 1250, 1250, 0.035, 0.4, 0.002);
+  },
+  rotate() {
+    const v = voiceAt(0.3);
+    if (!v) return;
+    tick(v, 0, 0.5, 2200);
+    metal(v, 0, 1400, 0.04, 0.15);
+  },
+  deny() {
+    const v = voiceAt(0.45);
+    if (!v) return;
+    const lp = hissless(v);
+    osc(lp, 0, 'square', 150, 150, 0.09, 0.6, 0.005);
+    osc(lp, 0.12, 'square', 118, 118, 0.14, 0.6, 0.005);
+  },
+  /** A structure being raised: the ground breaking, the lift motor, the latches, then power. */
+  build(x, z, type) {
+    const v = voiceAt(0.72, x, z, 0.18);
+    if (!v) return;
+    hiss(v, 0, 0.4, 0.9, 'lowpass', 210, 0.8, 0, 0.03);                                // regolith parting
+    hiss(v, 0, 0.45, 0.2, 'bandpass', 2300, 0.5, 1100, 0.03);
+    hiss(v, 0.02, 0.5, 0.3, 'highpass', 2800, 0.7, 0, 0.03);                           // pneumatics venting
+    const lp = hissless(v);
+    osc(lp, 0.05, 'sawtooth', 85, 210, 0.85, 0.16, 0.08);                              // the lift motor winding up
+    osc(lp, 0.05, 'sawtooth', 171, 424, 0.85, 0.07, 0.08);
+    for (let i = 0; i < 9; i++) {                                                      // ratchet
+      tick(v, 0.1 + i * 0.085, 0.22, 2400);
+      osc(v, 0.1 + i * 0.085, 'sine', 950 + i * 22, 900, 0.02, 0.07, 0.001);
+    }
+    const heavy = type === 'dome' || type === 'drill';
+    tick(v, 0.92, 0.8, 2200);                                                          // seating and locking
+    metal(v, 0.92, heavy ? 190 : 270, heavy ? 0.7 : 0.45, 0.55);
+    osc(v, 0.92, 'sine', 85, 38, 0.2, 1);
+    hiss(v, 0.92, 0.12, 0.5, 'lowpass', 300, 0.8);
+    if (type === 'turret') {                                                           // the gun testing its traverse
+      osc(lp, 1.1, 'sawtooth', 300, 520, 0.16, 0.12, 0.02);
+      osc(lp, 1.3, 'sawtooth', 520, 300, 0.16, 0.12, 0.02);
+      tick(v, 1.48, 0.3, 2800);
+    } else if (type === 'drill') {                                                     // the bit spinning up and biting
+      osc(lp, 1.05, 'sawtooth', 38, 115, 0.8, 0.3, 0.15);
+      hiss(v, 1.3, 0.7, 0.25, 'bandpass', 900, 1.5, 1500, 0.2);
+    } else if (type === 'dome') {                                                      // air filling the hab
+      hiss(v, 1.05, 1.1, 0.3, 'bandpass', 1800, 0.8, 600, 0.2);
+      osc(v, 1.9, 'sine', 660, 660, 0.25, 0.1, 0.02);
+    } else {
+      metal(v, 1.08, 340, 0.3, 0.3);                                                   // a barrier's second latch
+      tick(v, 1.08, 0.5, 2200);
+    }
+    osc(v, 1.0, 'sine', 110, 220, 0.5, 0.12, 0.2);                                     // power coming on
+  },
+  /** A drill bringing up a load of ore. */
+  haul(x, z) {
+    if (!ctx || !allow('haul', 0.3)) return;
+    const v = voiceAt(0.3, x, z);
+    if (!v) return;
+    osc(v, 0, 'sine', 95, 50, 0.12, 0.9);
+    hiss(v, 0, 0.1, 0.5, 'lowpass', 400, 0.8);
+    hiss(v, 0.06, 0.3, 0.25, 'highpass', 3000, 0.7, 0, 0.02);
+    for (let i = 0; i < 3; i++) metal(v, 0.1 + i * 0.07, rand(2200, 3200), 0.08, 0.12);
+  },
+  /** A structure blown apart. */
+  wreck(x, z) {
+    const v = voiceAt(0.95, x, z, 0.35, 40);
+    if (!v) return;
+    tick(v, 0, 1, 2000);
+    osc(v, 0, 'sine', 95, 26, 1.0, 1.2, 0.005);                                        // the blast
+    hiss(v, 0, 1.2, 1, 'lowpass', 2600, 0.6, 140, 0.005);
+    hiss(v, 0, 0.25, 0.7, 'bandpass', 900, 0.6);
+    for (let i = 0; i < 9; i++) {                                                      // plating and struts landing
+      const at = rand(0.15, 1.3);
+      metal(v, at, rand(300, 1400), rand(0.15, 0.4), rand(0.1, 0.3));
+      tick(v, at, 0.3, 2500);
+    }
+    hiss(v, 0.3, 1.6, 0.15, 'bandpass', 2400, 0.5, 700, 0.3);                          // debris raining back
+  },
+
+  // ---- the pilot
+  step(sprint) {
+    const v = voiceAt(sprint ? 1.7 : 1.3, undefined, undefined, 0.05);
+    if (!v) return;
+    stepSide = -stepSide;
+    const k = rand(0.85, 1.2);
+    hiss(v, 0, 0.07, 0.9, 'lowpass', 170 * k, 0.8);                                    // boot coming down
+    hiss(v, 0.006, 0.06, 0.45, 'bandpass', 1100 * k, 0.7);                             // grit crushing under it
+    hiss(v, 0.05, 0.07, 0.16, 'bandpass', 2400 * k, 0.6, 0, 0.02);                     // and rolling off the toe
+    if (Math.random() < 0.3) hiss(v, 0.02, 0.08, 0.05, 'highpass', 5000, 0.7, 0, 0.02); // suit fabric
+  },
+  jump() {
+    const v = voiceAt(1.2, undefined, undefined, 0.05);
+    if (!v) return;
+    hiss(v, 0, 0.1, 0.8, 'lowpass', 240, 0.8);
+    hiss(v, 0, 0.14, 0.3, 'bandpass', 1500, 0.6, 0, 0.02);
+  },
+  land() {
+    const v = voiceAt(0.6, undefined, undefined, 0.08);
+    if (!v) return;
+    osc(v, 0, 'sine', 88, 42, 0.13, 0.9);
+    hiss(v, 0, 0.14, 0.9, 'lowpass', 230, 0.8);
+    hiss(v, 0.01, 0.2, 0.3, 'bandpass', 1500, 0.5);
+    tick(v, 0.02, 0.15, 3000);                                                         // gear rattling on the pack
+  },
+  hurt() {
+    const v = voiceAt(0.9);
+    if (!v) return;
+    osc(v, 0, 'sine', 130, 48, 0.2, 1);                                                // the blow through the suit
+    hiss(v, 0, 0.1, 0.8, 'bandpass', 800, 1);
+    metal(v, 0, 620, 0.12, 0.2);
+    hiss(v, 0.12, 0.3, 0.16, 'bandpass', 1350, 1.4, 900, 0.08);                        // a sharp breath in
+    osc(v, 0.1, 'square', 1480, 1480, 0.05, 0.07, 0.003);                              // the suit's fault tone
+    osc(v, 0.19, 'square', 1480, 1480, 0.05, 0.07, 0.003);
+  },
+  /** The low-pressure warning, while the suit is nearly gone. */
+  alarm() {
+    const v = voiceAt(1.1);
+    if (!v) return;
+    osc(v, 0, 'square', 980, 980, 0.08, 0.2, 0.003);
+    osc(v, 0.14, 'square', 740, 740, 0.12, 0.2, 0.003);
+  },
+  pickup() {
+    if (!ctx || !allow('pickup', 0.04)) return;
+    const v = voiceAt(0.5, undefined, undefined, 0.2);
+    if (!v) return;
+    const f = rand(1700, 2300);
+    tick(v, 0, 0.3, 5000);
+    metal(v, 0, f, 0.22, 0.3);                                                         // crystal against the collector
+    osc(v, 0.03, 'sine', f * 1.5, f * 1.5, 0.12, 0.12, 0.004);
+  },
+
+  // ---- the outpost
+  /** Dusk: the perimeter klaxon, and something moving a long way down. */
+  dusk() {
+    const v = voiceAt(0.8, undefined, undefined, 0.5);
+    if (!v) return;
+    const lp = hissless(v, 1500);
+    for (let i = 0; i < 3; i++) {
+      const at = i * 0.78;
+      osc(lp, at, 'sawtooth', 392, 372, 0.6, 0.22, 0.05);
+      osc(lp, at, 'sawtooth', 294, 279, 0.6, 0.22, 0.05);
+      osc(lp, at, 'square', 196, 186, 0.6, 0.1, 0.05);
+    }
+    osc(v, 0.3, 'sine', 44, 30, 3.2, 0.9, 1.4);
+    hiss(v, 0.3, 3.2, 0.5, 'lowpass', 90, 0.9, 0, 1.6);
+  },
+  /** Dawn: the all-clear. */
+  dawn() {
+    const v = voiceAt(1.25, undefined, undefined, 0.5);
+    if (!v) return;
+    [[293.7, 0], [440, 0.32], [587.3, 0.64]].forEach(([f, at]) => {
+      osc(v, at, 'sine', f, f, 1.5, 0.22, 0.01);
+      osc(v, at, 'sine', f * 2.76, f * 2.76, 0.7, 0.05, 0.005);
+      osc(v, at, 'triangle', f * 0.5, f * 0.5, 1.0, 0.08, 0.02);
+    });
+  },
+  /** The run ending: power bleeding out of the outpost. */
+  crash() {
+    const v = voiceAt(0.85, undefined, undefined, 0.4);
+    if (!v) return;
+    const lp = hissless(v, 1400);
+    osc(lp, 0, 'sawtooth', 220, 26, 1.7, 0.5, 0.01);
+    osc(lp, 0, 'sawtooth', 331, 39, 1.7, 0.25, 0.01);
+    osc(v, 0, 'sine', 90, 24, 1.1, 1.1, 0.005);
+    hiss(v, 0, 0.9, 0.9, 'lowpass', 2000, 0.6, 120, 0.005);
+    for (let i = 0; i < 10; i++) hiss(v, rand(0.1, 1.5), rand(0.02, 0.06), rand(0.2, 0.5), 'highpass', rand(2500, 6000), 0.7); // shorting
+  },
+  click() {
+    const v = voiceAt(0.3);
+    if (!v) return;
+    tick(v, 0, 0.6, 2500);
+    osc(v, 0, 'sine', 700, 500, 0.04, 0.5, 0.002);
+  },
+};
+
+/** A branch of a voice with the top end rolled off, for motors, horns and throats. */
+function hissless(v, cutoff = 900) {
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = cutoff;
+  lp.Q.value = 0.7;
+  lp.connect(v.in);
+  return { in: lp, t: v.t };
+}
+
+/** One filtered noise burst straight to a bus: used by the score for far-off creaks. */
 function noise(dur, vol, freq, delay = 0, q = 0.8, dest = sfxBus, type = 'bandpass') {
   if (!ctx || muted) return;
   const t = ctx.currentTime + delay;
@@ -82,22 +568,6 @@ function noise(dur, vol, freq, delay = 0, q = 0.8, dest = sfxBus, type = 'bandpa
   src.start(t, Math.random() * 1.5);
   src.stop(t + dur + 0.02);
 }
-
-export const sfx = {
-  shoot() { tone('sawtooth', 820, 150, 0.1, 0.2); tone('sine', 150, 50, 0.12, 0.35); noise(0.07, 0.22, 2600); },
-  turret() { tone('square', 500, 220, 0.07, 0.06); noise(0.04, 0.06, 3000); },
-  hit() { noise(0.06, 0.2, 1300); },
-  kill() { tone('triangle', 300, 45, 0.3, 0.3); noise(0.22, 0.22, 420); },
-  pickup() { tone('sine', 880, 1560, 0.09, 0.14); },
-  build() { tone('triangle', 130, 300, 0.2, 0.28); noise(0.3, 0.25, 500, 0, 0.6); tone('sine', 60, 40, 0.5, 0.3, 0.1); },
-  deny() { tone('square', 150, 110, 0.12, 0.1); },
-  hurt() { tone('sawtooth', 170, 55, 0.25, 0.3); noise(0.12, 0.2, 700); },
-  crash() { noise(0.7, 0.45, 220, 0, 0.5); tone('sawtooth', 100, 28, 0.6, 0.3); },
-  step() { noise(0.09, 0.1, 150, 0, 0.7, sfxBus, 'lowpass'); },
-  land() { noise(0.16, 0.2, 130, 0, 0.7, sfxBus, 'lowpass'); },
-  dusk() { tone('sawtooth', 220, 218, 0.5, 0.12); tone('sawtooth', 155.6, 154, 0.9, 0.14, 0.45); tone('sine', 55, 36, 1.6, 0.4, 0.4); },
-  dawn() { tone('sine', 293.7, 293.7, 0.5, 0.12); tone('sine', 440, 440, 0.6, 0.12, 0.3); tone('sine', 587.3, 587.3, 1.1, 0.12, 0.6); },
-};
 
 // ---------------------------------------------------------------- the score
 

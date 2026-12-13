@@ -118,12 +118,37 @@ h1 em{font-style:normal;color:var(--alarm)}
 .go{align-self:flex-start;pointer-events:auto;padding:14px 22px;background:var(--amber);color:#1b0d06;
   font-family:var(--display);font-weight:800;font-size:24px;letter-spacing:.06em;line-height:1}
 .go:hover{background:#ffc77c}
+.go.alt{background:var(--panel);color:var(--amber);box-shadow:inset 0 0 0 1px var(--amber)}
+.go.alt:hover{background:rgba(255,180,84,.16)}
+.row{display:flex;flex-wrap:wrap;gap:10px}
+#pilot{align-self:flex-start;display:flex;flex-direction:column;gap:7px;padding:12px 14px;width:min(360px,100%)}
+#pilot label{font-size:10px;font-weight:600;letter-spacing:.16em;color:var(--amber)}
+#callsign{pointer-events:auto;-webkit-user-select:text;user-select:text;touch-action:auto;width:100%;padding:7px 10px 8px;
+  background:rgba(18,9,7,.7);border:1px solid var(--line);border-radius:0;color:var(--bone);
+  font-family:var(--display);font-weight:800;font-size:26px;letter-spacing:.06em;line-height:1;text-transform:uppercase}
+#callsign:focus-visible{outline:2px solid var(--ice);outline-offset:1px}
+#callsign-note{color:var(--alarm);font-size:10px;line-height:1.5}
+#acct-status,#acct-best{font-size:10px;letter-spacing:.06em;line-height:1.6;color:var(--dim)}
+#acct-status.on{color:var(--ice)}
+#share{position:absolute;top:16px;right:16px;pointer-events:auto;
+  --claude-color:var(--bone);--claude-background:var(--panel);--claude-radius:0;--claude-font-family:var(--mono)}
 #keys{display:grid;grid-template-columns:auto auto;gap:6px 14px;padding:14px 16px;align-self:flex-end;font-size:10px;letter-spacing:.04em}
 #keys dt{color:var(--amber);font-weight:600;white-space:nowrap}
 #keys dd{color:var(--bone)}
 #menu-error{color:var(--alarm);line-height:1.6}
 
 #pause,#over{align-items:center;justify-content:center;background:rgba(18,9,7,.72)}
+#over-rank{color:var(--ice);font-weight:600;letter-spacing:.12em;font-size:11px}
+#ranks{align-items:center;justify-content:center;background:rgba(18,9,7,.9);z-index:5}
+#ranks .card{width:min(600px,100%);max-width:none;max-height:100%}
+#ranks-scroll{width:100%;max-height:44vh;overflow:auto;touch-action:pan-y;border:1px solid var(--line);background:var(--panel)}
+#ranks table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#ranks th{position:sticky;top:0;background:#1b0d06;color:var(--dim);font-size:10px;font-weight:600;letter-spacing:.14em;text-align:left;padding:8px 10px}
+#ranks td{padding:7px 10px;border-top:1px solid rgba(255,180,84,.14);white-space:nowrap}
+#ranks .num{text-align:right}
+#ranks td.name{font-weight:600;letter-spacing:.06em;width:100%}
+#ranks tr.me td{color:var(--amber);background:rgba(255,180,84,.1)}
+#ranks-scope,#ranks-you{font-size:11px;color:var(--dim)}
 .card{display:flex;flex-direction:column;gap:16px;align-items:flex-start;max-width:520px}
 .card h2{font-family:var(--display);font-weight:800;font-size:clamp(48px,9vw,96px);line-height:.82;text-transform:uppercase;text-wrap:balance}
 #over h2{color:var(--alarm)}
@@ -144,6 +169,11 @@ h1 em{font-style:normal;color:var(--alarm)}
   .slot .name{font-size:14px;letter-spacing:.02em}
   #hint{bottom:76px;width:92vw;white-space:normal;text-align:center;line-height:1.5}
   #keys{display:none}
+  #menu{overflow-y:auto;touch-action:pan-y;align-items:flex-start}
+  #brief{margin-top:auto;gap:10px}
+  h1{font-size:clamp(56px,19vw,96px)}
+  .go{font-size:20px;padding:12px 16px}
+  #ranks th:nth-child(5),#ranks td:nth-child(5){display:none}
 }
 @media (prefers-reduced-motion:reduce){
   #ore.pulse{animation:none}
@@ -198,8 +228,20 @@ h1 em{font-style:normal;color:var(--alarm)}
     <h1>Red <em>Foot</em>hold</h1>
     <p>One hub, one rifle, 100 ore. Build drills, turrets and barriers while the sun is up. Something under the regolith wakes at dusk and comes for the lights. Hold the outpost for as many sols as you can.</p>
     <p id="menu-error" hidden>This browser could not start WebGL, so the game cannot draw. Try a current version of Chrome, Edge, Firefox or Safari with hardware acceleration turned on.</p>
-    <button class="go" id="btn-start" type="button">DEPLOY TO SURFACE</button>
+    <div id="pilot" class="plate">
+      <label for="callsign">CALLSIGN</label>
+      <input id="callsign" type="text" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
+      <div id="callsign-note" role="alert" hidden>Not changed. A callsign is 3 to 16 letters, digits, spaces or dashes.</div>
+      <div id="acct-status" role="status">CHECKING SIGN-IN…</div>
+      <div id="acct-best"></div>
+    </div>
+    <div class="row">
+      <button class="go" id="btn-continue" type="button" hidden>CONTINUE</button>
+      <button class="go" id="btn-start" type="button">DEPLOY TO SURFACE</button>
+      <button class="go alt" id="btn-ranks" type="button">RANKINGS</button>
+    </div>
   </div>
+  <claude-share id="share"></claude-share>
   <dl id="keys" class="plate">
     <dt>W A S D</dt><dd>Walk</dd>
     <dt>MOUSE</dt><dd>Look and aim</dd>
@@ -216,7 +258,11 @@ h1 em{font-style:normal;color:var(--alarm)}
   <div class="card">
     <h2>Paused</h2>
     <p id="pause-note">The outpost waits. Click resume to take the controls back.</p>
-    <button class="go" id="btn-resume" type="button">RESUME</button>
+    <p id="pause-save"></p>
+    <div class="row">
+      <button class="go" id="btn-resume" type="button">RESUME</button>
+      <button class="go alt" id="btn-quit" type="button">EXIT TO MENU</button>
+    </div>
   </div>
 </div>
 
@@ -230,7 +276,26 @@ h1 em{font-style:normal;color:var(--alarm)}
       <dt>KILLS</dt><dd id="tally-kills">0</dd>
       <dt>BUILT</dt><dd id="tally-built">0</dd>
     </dl>
-    <button class="go" id="btn-again" type="button">REDEPLOY</button>
+    <p id="over-rank" role="status"></p>
+    <div class="row">
+      <button class="go" id="btn-again" type="button">REDEPLOY</button>
+      <button class="go alt" id="btn-ranks-over" type="button">RANKINGS</button>
+    </div>
+  </div>
+</div>
+
+<div id="ranks" class="overlay" role="dialog" aria-modal="true" aria-labelledby="ranks-title" hidden>
+  <div class="card">
+    <h2 id="ranks-title">Rankings</h2>
+    <p id="ranks-scope" role="status"></p>
+    <div id="ranks-scroll" tabindex="0">
+      <table>
+        <thead><tr><th class="num">#</th><th>CALLSIGN</th><th class="num">SOLS</th><th class="num">KILLS</th><th class="num">BUILT</th></tr></thead>
+        <tbody id="ranks-rows"></tbody>
+      </table>
+    </div>
+    <p id="ranks-you"></p>
+    <button class="go" id="btn-ranks-close" type="button">CLOSE</button>
   </div>
 </div>
 

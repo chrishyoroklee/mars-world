@@ -31,6 +31,25 @@ Then open http://localhost:8080 in a browser.
 
 On a phone or tablet: left thumb walks, right thumb looks, and the on-screen buttons fire, jump and build.
 
+## Pilots, saved runs and rankings
+
+- **Callsign.** Set it on the title screen: 3 to 16 letters, digits, spaces or dashes.
+- **Saved runs.** The run saves itself at every dawn and dusk, shortly after you place a structure, and when you pause by day.
+  The title screen then offers to continue it. Nights are not saved part-way: leaving during a night brings you back to that dusk.
+  When the run ends, the save is cleared and the result is recorded.
+- **Rankings.** One best run per pilot, ordered by sols held and then kills.
+
+Where this is kept depends on where the game runs (`js/account.js`):
+
+| Where | Who you are | Saves and rankings |
+| --- | --- | --- |
+| Opened as a Claude artifact by someone who may write to it (the owner, or people given Contributor access or above) | Your Claude sign-in | Kept in the artifact's database: they follow you across devices, and your best run is posted to the shared board |
+| The same artifact opened by anyone else (view access, or signed out) | Guest | Kept in this browser. The shared board can be read by signed-in visitors but not posted to |
+| Anywhere else (local server, a static host) | Guest | Kept in this browser. The board lists this browser's own runs |
+
+Scores are sent by the browser, so the board suits friends rather than a contested competition.
+A public sign-up with accounts for anyone needs a hosted backend; `js/account.js` is the one file that would gain it.
+
 ## Layout
 
 | Path | What it holds |
@@ -39,7 +58,8 @@ On a phone or tablet: left thumb walks, right thumb looks, and the on-screen but
 | `js/main.js` | Game rules, input, HUD, frame loop |
 | `js/world.js` | Renderer, sky, sun and moon cycle, terrain and its textures, rocks, particles, final image pass |
 | `js/models.js` | Astronaut, structures and creatures, built from primitives |
-| `js/audio.js` | Synthesised sound effects, ambient score, wind and suit breathing |
+| `js/audio.js` | Synthesised sound: layered, positioned effects for weapons, creatures, construction and the suit; the ambient score; wind and breathing |
+| `js/account.js` | Callsign, saved run, personal bests and rankings, with a Claude-account store and a browser-only fallback |
 | `js/util.js` | Math helpers and terrain noise |
 
 Three.js 0.187.0 and its bloom pass load from the jsDelivr CDN through the import map in `index.html`, so the game needs a network connection.
