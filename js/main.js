@@ -7,7 +7,7 @@ import {
   emit, puff, flash, fireTracer, updateEffects, watchFrameRate, render,
 } from './world.js';
 import { MAT, makePlayer, makeStructure, makeGhost, makeCreature, pulseGlow, pickupGeo, spitGeo, spitMat } from './models.js';
-import { initAudio, toggleMute, sfx, updateMusic, setListener } from './audio.js';
+import { initAudio, toggleMute, sfx, updateMusic, cue, setListener, audioStats, audioContext } from './audio.js';
 import { account, MODES, initAccount, onAccountChange, setCallsign, setDifficulty, putSave, clearSave, submitRun, loadRankings } from './account.js';
 
 const $ = (id) => document.getElementById(id);
@@ -36,6 +36,8 @@ const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: re
 const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
 const TURRET_RANGE = 30;
+const SWARM = 0.2; // how fast the nights grow: creatures per sol, squared
+const RALLY = 62; // how far out a broken wave falls back to: well beyond the turrets
 const BUILD_REACH = 18; // how far from the pilot a structure can be placed
 
 // What each difficulty changes. Creature health compounds every sol (`grow`), while each further turret,
@@ -43,18 +45,18 @@ const BUILD_REACH = 18; // how far from the pilot a structure can be placed
 const DIFFICULTY = {
   easy: {
     name: 'EASY', blurb: 'More ore, longer days, weaker creatures. A good first landing.',
-    ore: 130, firstDay: 55, day: 45, hp: 1, grow: 1.14, dmg: 1, dmgGrow: 0.04, speed: 1, count: 1, drop: 1, alive: 34,
-    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0,
+    ore: 130, firstDay: 55, day: 45, hp: 1, grow: 1.165, dmg: 1, dmgGrow: 0.04, speed: 1, count: 1, drop: 1, alive: 34,
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0, lull: 8,
   },
   medium: {
     name: 'MEDIUM', blurb: 'The intended fight. Creatures toughen every sol, spitters hunt your turrets, and brutes shrug off half their fire.',
-    ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.17, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
-    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0,
+    ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.21, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0, lull: 6,
   },
   hard: {
     name: 'HARD', blurb: 'Less ore, shorter days, an extra front. Spitters outrange turrets and brutes barely feel them: you carry the fight.',
-    ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.2, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
-    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1,
+    ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.22, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1, lull: 4.5,
   },
 };
 const SENS = 0.0022;
@@ -64,6 +66,8 @@ const SENS = 0.0022;
 const S = {
   screen: 'menu', mode: 'medium', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
   kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0,
+  // The night comes in waves: `waves` is the plan, `wave` the one under way, `stage` 'attack' or 'lull'.
+  waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false,
 };
 const player = {
   pos: new T.Vector3(3, 0, -11), yaw: 0.25, pitch: -0.12, vy: 0, grounded: true,
@@ -312,7 +316,8 @@ function tryPlace() {
 
 function spawnEnemy(kindName) {
   const kind = KIND[kindName];
-  const bearing = S.bearings[Math.floor(chance() * S.bearings.length)] + grand(-0.32, 0.32);
+  const from = S.waves[S.wave] ? S.waves[S.wave].bearings : S.bearings;
+  const bearing = from[Math.floor(chance() * from.length)] + grand(-0.32, 0.32);
   const r = grand(72, 92);
   const x = Math.sin(bearing) * r, z = -Math.cos(bearing) * r;
   const { group, shell, legs } = makeCreature(kindName);
@@ -324,7 +329,7 @@ function spawnEnemy(kindName) {
     speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * grand(0.9, 1.1),
     dmg: kind.dmg * d.dmg * (1 + d.dmgGrow * age),
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: grand(0.5), flash: 0, rise: 0,
-    step: rand(6), dead: false, facing: 0, call: rand(1.5, 6),
+    step: rand(6), dead: false, facing: 0, call: rand(1.5, 6), home: bearing, flee: false,
   });
   sfx.emerge(x, z, kindName);
   puff(x, heightAt(x, z) + 0.2, z, 9, 2.5 * kind.scale, 0.7 * kind.scale, 2.2);
@@ -399,14 +404,18 @@ function updateEnemies(dt) {
       e.target = pickTarget(e);
       e.think = grand(0.5, 0.9);
     }
-    const t = e.target, tp = t.pos;
-    let dx = tp.x - e.pos.x, dz = tp.z - e.pos.z;
+    const t = e.target;
+    // A broken wave falls back the way it came and waits beyond the guns for the next one.
+    let dx = e.flee ? Math.sin(e.home) * RALLY - e.pos.x : t.pos.x - e.pos.x;
+    let dz = e.flee ? -Math.cos(e.home) * RALLY - e.pos.z : t.pos.z - e.pos.z;
     const dist = Math.hypot(dx, dz) || 1e-4;
     dx /= dist; dz /= dist;
-    const gap = t === player ? dist - 0.55 : footprint(e.pos.x, e.pos.z, t, _n);
+    const gap = e.flee ? 99 : t === player ? dist - 0.55 : footprint(e.pos.x, e.pos.z, t, _n);
 
-    let moving = e.rise >= 1;
-    if (moving && e.kind.ranged && dist < DIFFICULTY[S.mode].spitRange) {
+    let moving = e.rise >= 1 && !(e.flee && dist < 2.5);
+    if (e.flee) {
+      // no stopping to fight on the way out
+    } else if (moving && e.kind.ranged && dist < (S.rush ? 9 : DIFFICULTY[S.mode].spitRange)) {
       moving = false;
       e.atk -= dt;
       if (e.atk <= 0) { e.atk = e.kind.every; spit(e); }
@@ -417,7 +426,8 @@ function updateEnemies(dt) {
     }
 
     if (moving) {
-      let vx = dx * e.speed, vz = dz * e.speed;
+      const pace = e.flee ? e.speed * 1.3 : e.speed;
+      let vx = dx * pace, vz = dz * pace;
       for (const o of enemies) {
         if (o === e || o.dead) continue;
         const sx = e.pos.x - o.pos.x, sz = e.pos.z - o.pos.z;
@@ -434,7 +444,7 @@ function updateEnemies(dt) {
         const d = footprint(e.pos.x, e.pos.z, s, _n);
         if (d < e.r) {
           e.pos.x += _n.x * (e.r - d); e.pos.z += _n.z * (e.r - d);
-          if (s !== t) { e.target = s; e.think = 2.5; }
+          if (s !== t && !e.flee) { e.target = s; e.think = 2.5; }
         }
       }
       for (const b of boulders) {
@@ -737,7 +747,7 @@ function planNight() {
 function nightRoster(sol) {
   const d = DIFFICULTY[S.mode];
   const list = [];
-  const crawlers = Math.round((4 + sol * 2 + Math.floor(sol * sol * 0.15)) * d.count);
+  const crawlers = Math.round((4 + sol * 2 + Math.floor(sol * sol * SWARM)) * d.count);
   for (let i = 0; i < crawlers; i++) list.push('crawler');
   const spitters = sol >= d.spitterFrom ? Math.ceil((sol - d.spitterFrom + 1) / 2 * d.count) : 0;
   for (let i = 0; i < spitters; i++) list.splice(Math.floor(chance() * list.length), 0, 'spitter');
@@ -746,21 +756,93 @@ function nightRoster(sol) {
   return list;
 }
 
+/**
+ * Split the night's creatures into waves. Each wave is bigger than the one before and comes from one of the
+ * contact bearings in turn; the last comes from all of them, and brings the brutes.
+ */
+function planWaves(sol) {
+  const all = nightRoster(sol);
+  const rest = all.filter((k) => k !== 'brute');
+  let brutes = all.length - rest.length;
+  const n = Math.min(rest.length, sol < 3 ? 2 : sol < 6 ? 3 : 4);
+  const weight = (i) => 1 + i * 0.45;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += weight(i);
+  const waves = [], start = Math.floor(chance() * S.bearings.length);
+  let used = 0;
+  for (let i = 0; i < n; i++) {
+    const last = i === n - 1;
+    const size = last ? rest.length - used : Math.max(1, Math.round(rest.length * weight(i) / total));
+    waves.push({
+      list: rest.slice(used, used + size),
+      bearings: last && n > 1 ? S.bearings.slice() : [S.bearings[(start + i) % S.bearings.length]],
+    });
+    used += size;
+  }
+  for (let i = n - 1; brutes > 0; i = i > 0 ? i - 1 : n - 1, brutes--) waves[i].list.push('brute');
+  return waves;
+}
+
+const aliveCount = () => { let n = 0; for (const e of enemies) if (!e.dead) n++; return n; };
+const waveFrom = (w) => w.bearings.map(compassName).join(' · ');
+
+/** Send the next wave. Its creatures surface far out, so the music has their whole approach to build over. */
+function beginWave() {
+  S.wave++;
+  const w = S.waves[S.wave], d = DIFFICULTY[S.mode], last = S.wave === S.waves.length - 1;
+  S.queue = w.list.slice();
+  for (const e of enemies) e.flee = false; // whoever fell back comes in again with this wave
+  S.waveSize = S.queue.length + aliveCount();
+  S.stage = 'attack';
+  S.dragT = 0;
+  S.rush = false;
+  S.spawnT = S.wave === 0 ? 2.2 : 0.4;
+  // About how long the first of them take to come within reach of the guns.
+  const lead = clamp(50 / (KIND.crawler.speed * d.speed * Math.min(1.3, 1 + 0.02 * (S.sol - 1))), 6, 11) + S.spawnT;
+  cue('rise', lead, last ? 1 : 0.7);
+  if (S.wave > 0) {
+    showBanner(last ? 'FINAL WAVE' : 'WAVE ' + (S.wave + 1) + ' OF ' + S.waves.length, (w.bearings.length > 1 ? 'ALL FRONTS · ' : 'FROM ') + waveFrom(w), 'alarm', 3);
+    sfx.emerge(player.pos.x + Math.sin(w.bearings[0]) * 30, player.pos.z - Math.cos(w.bearings[0]) * 30, 'crawler');
+  }
+}
+
+/** The wave is spent. If any of it is left, those fall back to regroup; either way the outpost gets a breath. */
+function beginLull() {
+  S.stage = 'lull';
+  S.stageT = DIFFICULTY[S.mode].lull;
+  let running = 0;
+  for (const e of enemies) {
+    if (e.dead || e.kindName === 'brute') continue; // a brute never backs off
+    e.flee = true;
+    running++;
+  }
+  const next = S.waves[S.wave + 1];
+  showBanner(running ? 'THEY ARE FALLING BACK' : 'WAVE ' + (S.wave + 1) + ' BROKEN', 'NEXT ' + (next.bearings.length > 1 ? 'ON ALL FRONTS · ' : 'FROM ') + waveFrom(next), '', 3);
+  cue('fallback');
+}
+
 function startNight(early) {
   if (S.phase !== 'day' || S.screen !== 'playing') return;
   saveNow(); // dusk checkpoint: leaving during the night comes back to here
   if (early && S.timer > 2) addOre(Math.floor(S.timer / 2));
   S.phase = 'night';
-  S.queue = nightRoster(S.sol);
-  S.spawnT = 2.2;
-  showBanner('NIGHT ' + pad2(S.sol), 'CONTACT ' + S.bearings.map(compassName).join(' · '), 'alarm', 3);
+  S.waves = planWaves(S.sol);
+  S.wave = -1;
+  showBanner('NIGHT ' + pad2(S.sol), S.waves.length + ' WAVES · FIRST FROM ' + waveFrom(S.waves[0]), 'alarm', 3);
   sfx.dusk();
+  cue('impact'); // lands on its own if the dusk build-up is already about to
+  beginWave();
 }
 
 function startDay() {
   const bonus = 15 + S.sol * 5;
   S.sol++;
   S.phase = 'day';
+  S.stage = '';
+  S.waves = [];
+  S.wave = 0;
+  S.duskCued = false;
+  S.rush = false;
   S.timer = S.dayLen = DIFFICULTY[S.mode].day;
   S.dayFrom = S.dayT = 0;
   addOre(bonus);
@@ -769,6 +851,7 @@ function startDay() {
   planNight();
   showBanner('SOL ' + pad2(S.sol), 'NIGHT HELD · +' + bonus + ' ORE', '', 3);
   sfx.dawn();
+  cue('dawn');
   saveNow();
 }
 
@@ -778,16 +861,54 @@ function updatePhase(dt) {
     S.timer -= dt;
     // The sun crosses the sky over the length of the build phase and touches the horizon as it ends.
     S.dayT = lerp(S.dayFrom, 0.97, 1 - Math.max(0, S.timer) / S.dayLen);
+    if (S.timer <= 9 && !S.duskCued) { S.duskCued = true; if (S.timer > 1.5) cue('rise', S.timer, 1); } // the last seconds of light
     if (S.timer <= 0) startNight(false);
     return;
   }
   S.dayT = Math.min(1, S.dayT + dt * 0.5); // starting the night early drops the sun fast
-  S.spawnT -= dt;
-  if (S.queue.length && S.spawnT <= 0 && enemies.length < DIFFICULTY[S.mode].alive) {
-    spawnEnemy(S.queue.shift());
-    S.spawnT = Math.max(0.22, 1.1 - S.sol * 0.06) / DIFFICULTY[S.mode].count * grand(0.6, 1.3);
+  const d = DIFFICULTY[S.mode], last = S.wave >= S.waves.length - 1;
+  if (S.stage === 'lull') {
+    S.stageT -= dt;
+    if (S.stageT <= 0) beginWave();
+    return;
   }
-  if (!S.queue.length && !enemies.length) startDay();
+  S.spawnT -= dt;
+  if (S.queue.length && S.spawnT <= 0 && enemies.length < d.alive) {
+    const kind = S.queue.shift();
+    spawnEnemy(kind);
+    if (kind === 'brute') cue('brute');
+    // A wave surfaces close together, so it arrives as a pack and not a trickle.
+    S.spawnT = Math.max(0.12, 0.6 - S.sol * 0.033) / d.count * grand(0.6, 1.3);
+  }
+  if (S.queue.length) return;
+  const alive = aliveCount();
+  S.dragT += dt;
+  if (last) {
+    if (!alive) startDay();
+    // The night must end: if the last of them hang back out of reach, they lose patience and come in.
+    else if (S.dragT > 30 && !S.rush) { S.rush = true; showBanner('THE LAST OF THEM ARE COMING IN', '', 'alarm', 2.5); }
+    return;
+  }
+  // Once under a third of a wave is left it breaks. One that drags on is joined by the next regardless.
+  if (alive <= Math.floor(S.waveSize * 0.3)) beginLull();
+  else if (S.dragT > 40) beginWave();
+}
+
+/** How hard the score should be driving, 0 to 1: it climbs as they close in and eases when they fall back. */
+function intensity() {
+  if (S.screen !== 'playing') return 0;
+  if (S.phase === 'day') return S.timer < 9 ? 0.5 * (1 - Math.max(0, S.timer) / 9) : 0;
+  let nearest = 999, engaged = 0;
+  for (const e of enemies) {
+    if (e.dead || e.flee) continue;
+    const d = Math.min(Math.hypot(e.pos.x, e.pos.z), Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z));
+    if (d < nearest) nearest = d;
+    if (d < 38) engaged++;
+  }
+  const closing = clamp(1 - (nearest - 24) / 56, 0, 1);
+  const last = S.wave === S.waves.length - 1 && S.stage === 'attack';
+  const danger = (hub && hub.hp < hub.maxHp * 0.35) || player.hp < player.maxHp * 0.3;
+  return clamp(0.15 + 0.4 * closing + 0.3 * Math.min(1, engaged / 9) + (last && closing > 0.3 ? 0.1 : 0) + (danger ? 0.15 : 0), 0, 1);
 }
 
 // ---------------------------------------------------------------- saved runs
@@ -884,7 +1005,7 @@ function resetGame(save, mode) {
   uid = 0;
   S.mode = save ? save.mode : mode || account.difficulty;
   const d = DIFFICULTY[S.mode];
-  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0 });
+  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   S.bearings = [];
@@ -1332,14 +1453,27 @@ const ui = {
   slots: [...document.querySelectorAll('.slot')],
 };
 
+/** Creatures in the waves still to come tonight. */
+function hostilesLater() {
+  let n = 0;
+  for (let i = S.wave + 1; i < S.waves.length; i++) n += S.waves[i].list.length;
+  return n;
+}
+
 function updateHud(dt) {
   setText(ui.sol, 'SOL ' + pad2(S.sol));
   const night = S.phase === 'night';
   setText(ui.phase, (night ? 'NIGHT · DEFEND · ' : 'DAYLIGHT · BUILD · ') + DIFFICULTY[S.mode].name);
   ui.phase.classList.toggle('night', night);
-  if (night) setText(ui.timer, 'HOSTILES ' + pad2(S.queue.length + enemies.length));
+  if (night) {
+    const total = S.waves.length, later = hostilesLater();
+    setText(ui.timer, S.stage === 'lull'
+      ? 'WAVE ' + (S.wave + 2) + '/' + total + ' IN 00:' + pad2(Math.max(0, Math.ceil(S.stageT)))
+      : 'WAVE ' + (S.wave + 1) + '/' + total + ' · HOSTILES ' + pad2(S.queue.length + enemies.length + later));
+  }
   else setText(ui.timer, 'DUSK IN 00:' + pad2(Math.max(0, Math.ceil(S.timer))));
-  setText(ui.seismic, night ? '' : 'SEISMIC CONTACT · ' + S.bearings.map(compassName).join(' · '));
+  const facing = night ? S.waves[S.stage === 'lull' ? S.wave + 1 : S.wave] : null;
+  setText(ui.seismic, night ? (facing ? (S.stage === 'lull' ? 'REGROUPING · NEXT FROM ' : 'COMING FROM ') + waveFrom(facing) : '') : 'SEISMIC CONTACT · ' + S.bearings.map(compassName).join(' · '));
   ui.startNight.hidden = night;
   setText(ui.ore, String(Math.floor(S.ore)));
 
@@ -1409,9 +1543,10 @@ function drawMap() {
     const p = at(o.mesh.position.x, o.mesh.position.z, false);
     if (p) { g.beginPath(); g.arc(p[0], p[1], 2.5, 0, Math.PI * 2); g.fill(); }
   }
-  if (S.phase === 'day') {
+  const rings = S.phase === 'day' ? S.bearings : S.stage === 'lull' && S.waves[S.wave + 1] ? S.waves[S.wave + 1].bearings : null;
+  if (rings) {
     g.strokeStyle = '#ff7be9'; g.lineWidth = 4;
-    for (const b of S.bearings) {
+    for (const b of rings) {
       const p = at(Math.sin(b) * 900, -Math.cos(b) * 900, true);
       g.beginPath(); g.arc(p[0], p[1], 9, 0, Math.PI * 2); g.stroke();
     }
@@ -1546,7 +1681,13 @@ function observe() {
     tick: agent ? agent.tick : 0, time: r2(S.time), seed: agent ? agent.seed : null, difficulty: S.mode,
     done: S.screen === 'over', result: agent ? agent.result : null,
     sol: S.sol, phase: S.phase, duskIn: S.phase === 'day' ? r2(Math.max(0, S.timer)) : 0,
-    hostilesLeft: S.phase === 'night' ? S.queue.length + enemies.filter((e) => !e.dead).length : 0,
+    hostilesLeft: S.phase === 'night' ? S.queue.length + aliveCount() + hostilesLater() : 0,
+    wave: S.phase !== 'night' ? null : {
+      number: S.wave + 1, of: S.waves.length, stage: S.stage,
+      from: S.waves[S.wave].bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)),
+      nextIn: S.stage === 'lull' ? r2(Math.max(0, S.stageT)) : null,
+      nextFrom: S.waves[S.wave + 1] ? S.waves[S.wave + 1].bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)) : null,
+    },
     ore: Math.floor(S.ore), kills: S.kills, built: S.built,
     contacts: S.bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)),
     player: {
@@ -1562,7 +1703,7 @@ function observe() {
       id: e.id, kind: e.kindName, x: r2(e.pos.x), y: r2(e.pos.y), z: r2(e.pos.z), hp: r2(e.hp), maxHp: r2(e.maxHp),
       distance: r2(Math.hypot(e.pos.x - px, e.pos.z - pz)),
       bearing: r2(((Math.atan2(e.pos.x - px, -(e.pos.z - pz)) % TWO_PI) + TWO_PI) % TWO_PI),
-      emerged: e.rise >= 1, inSight: inSight(e), target: !e.target ? null : e.target === player ? 'player' : e.target.id,
+      emerged: e.rise >= 1, inSight: inSight(e), fleeing: e.flee, target: !e.target ? null : e.target === player ? 'player' : e.target.id,
     })),
     pickups: pickups.map((o) => ({ x: r2(o.mesh.position.x), z: r2(o.mesh.position.z), value: o.value })),
     spits: spits.map((o) => ({ x: r2(o.mesh.position.x), y: r2(o.mesh.position.y), z: r2(o.mesh.position.z), vx: r2(o.vel.x), vy: r2(o.vel.y), vz: r2(o.vel.z) })),
@@ -1591,6 +1732,7 @@ function describeWorld() {
       startNight: 'true to end the day now (banks ore for the seconds left)',
       ticks: 'how many ticks to hold this action for, 1..600 (default 6 = 0.2 s)',
     },
+    waves: 'A night comes in 2 waves (3 from sol 3, 4 from sol 6). A wave breaks when under 30% of it is left: the survivors (not brutes) fall back to ' + RALLY + ' m and wait for difficulty.lull seconds, then return with the next wave. The last wave comes from every contact bearing.',
     reward: 'kills + 20 per night held - 0.05 per hub point lost - 0.05 per suit point lost - 25 when the run ends. The parts are in info.',
   };
 }
@@ -1796,6 +1938,7 @@ function present(dt) {
   updateMusic({
     night: S.night,
     threat: S.phase === 'night' ? clamp((enemies.length + S.queue.length * 0.3) / 14, 0, 1) : 0,
+    intensity: intensity(),
     playing: S.screen === 'playing',
     effort: player.effort,
   });
@@ -1837,4 +1980,5 @@ requestAnimationFrame(frame);
 
 // Handy when testing from the browser console.
 window.__cam = camera;
+window.__audio = { audioStats, audioContext, sfx, setListener, updateMusic };
 window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, damageEnemy, hurtPlayer, tick: update, account, saveNow, costOf, placementProblem, construct };

@@ -9,6 +9,8 @@ let musicBus = null;
 let noiseBuf = null;
 let muted = false;
 let M = null; // the running score
+let limiter = null;
+const stat = { voices: 0, layers: 0, dropped: 0 };
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
@@ -16,15 +18,15 @@ const pick = (list) => list[Math.floor(Math.random() * list.length)];
 /** Must be called from a click or key handler, or the browser keeps the context suspended. */
 export function initAudio() {
   if (ctx) {
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    wake();
     return;
   }
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC();
     // Only a safety limiter sits on the output. A heavier compressor here would flatten the crack of
-    // a shot into a dull thud, so the effects reach it untouched and only the score is compressed.
-    const limiter = ctx.createDynamicsCompressor();
+    // a shot into a dull thud, so the effects reach it untouched.
+    limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -3;
     limiter.knee.value = 3;
     limiter.ratio.value = 14;
@@ -43,20 +45,30 @@ export function initAudio() {
     verbLP.type = 'lowpass';
     verbLP.frequency.value = 2600;
     sfxVerb.connect(verbLP).connect(sfxBus);
-    const scoreComp = ctx.createDynamicsCompressor();
-    scoreComp.threshold.value = -16;
-    scoreComp.ratio.value = 4;
-    scoreComp.connect(master);
     musicBus = ctx.createGain();
     musicBus.gain.value = 0;
-    musicBus.connect(scoreComp);
+    musicBus.connect(master);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     buildScore();
+    // Browsers put the sound to sleep on their own account: a tab left and come back to, a headset connecting,
+    // a phone call. Nothing brings it back unless we ask, so ask whenever there is a chance it will be allowed.
+    ctx.addEventListener('statechange', wake);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+    for (const ev of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(ev, wake, { capture: true, passive: true });
   } catch (e) {
     ctx = null;
   }
+}
+
+let wokeAt = 0;
+function wake() {
+  if (!ctx || ctx.state === 'running' || ctx.state === 'closed' || document.hidden) return;
+  const now = performance.now();
+  if (now - wokeAt < 400) return;
+  wokeAt = now;
+  ctx.resume().catch(() => {});
 }
 
 export function toggleMute() {
@@ -79,6 +91,9 @@ export function setListener(x, z, yaw) {
   L.rx = Math.cos(yaw); L.rz = -Math.sin(yaw);
 }
 
+const live = []; // sounds still playing: { nodes, until }
+const CROWD_LITE = 12, CROWD_BUSY = 22, CROWD_MAX = 36;
+
 const lastAt = Object.create(null);
 /** True at most once per `gap` seconds for each name: keeps a crowd from becoming a wall of noise. */
 function allow(name, gap) {
@@ -95,18 +110,30 @@ function allow(name, gap) {
  */
 function voiceAt(vol, x, z, wet = 0.12, reach = 16) {
   if (!ctx || muted) return null;
+  const now = ctx.currentTime;
+  // Unhook the sounds that have finished, so a long fight does not leave thousands of dead ends wired in.
+  for (let i = live.length - 1; i >= 0; i--) {
+    if (live[i].until > now) continue;
+    for (const n of live[i].nodes) n.disconnect();
+    live.splice(i, 1);
+  }
+  const crowd = live.length;
   let gain = vol, pan = 0, cut = 0, delay = 0;
   if (x !== undefined) {
     const dx = x - L.x, dz = z - L.z, d = Math.hypot(dx, dz);
     gain *= 1 / (1 + (d / reach) ** 2); // `reach`: the distance at which it has lost half its level
     if (gain < 0.004) return null;
+    // In a crowd the far and faint ones are the first to go: they would be buried anyway.
+    if (crowd >= CROWD_MAX || (crowd >= CROWD_BUSY && gain < 0.09)) { stat.dropped++; return null; }
     if (d > 0.5) pan = Math.max(-1, Math.min(1, (dx * L.rx + dz * L.rz) / d)) * Math.min(1, d / 6) * 0.85;
     if (d > 3) cut = 17000 / (1 + d / 20); // thin air eats the top end
     delay = Math.min(0.3, d / 300);
     wet = Math.min(0.6, wet + d / 110);
   }
+  stat.voices++;
   const g = ctx.createGain();
   g.gain.value = gain;
+  const rec = { nodes: [g], until: now + delay + 0.25 };
   let node = g;
   if (cut) {
     const lp = ctx.createBiquadFilter();
@@ -114,23 +141,31 @@ function voiceAt(vol, x, z, wet = 0.12, reach = 16) {
     lp.frequency.value = cut;
     node.connect(lp);
     node = lp;
+    rec.nodes.push(lp);
   }
   if (pan && ctx.createStereoPanner) {
     const p = ctx.createStereoPanner();
     p.pan.value = pan;
     node.connect(p);
     node = p;
+    rec.nodes.push(p);
   }
   node.connect(sfxBus);
   const send = ctx.createGain();
   send.gain.value = wet;
   node.connect(send).connect(sfxVerb);
-  return { in: g, t: ctx.currentTime + delay };
+  rec.nodes.push(send);
+  live.push(rec);
+  // `lite`: with this much going on, the quiet finishing touches of a sound are left out.
+  return { in: g, t: now + delay, rec, lite: crowd >= CROWD_LITE };
 }
 
 /** A pitched layer: glides from f0 to f1 and dies away over `dur`. */
 function osc(v, at, type, f0, f1, dur, vol, attack = 0.003) {
+  if (v.lite && vol < 0.3) return null;
+  stat.layers++;
   const t = v.t + at;
+  if (v.rec && t + dur + 0.1 > v.rec.until) v.rec.until = t + dur + 0.1;
   const o = ctx.createOscillator();
   o.type = type;
   o.frequency.setValueAtTime(f0, t);
@@ -147,7 +182,10 @@ function osc(v, at, type, f0, f1, dur, vol, attack = 0.003) {
 
 /** A noise layer through one filter, which can sweep from f0 to f1. */
 function hiss(v, at, dur, vol, type, f0, q = 0.8, f1 = 0, attack = 0.003) {
+  if (v.lite && vol < 0.3) return null;
+  stat.layers++;
   const t = v.t + at;
+  if (v.rec && t + dur + 0.1 > v.rec.until) v.rec.until = t + dur + 0.1;
   const src = ctx.createBufferSource();
   src.buffer = noiseBuf;
   src.loop = true;
@@ -181,6 +219,7 @@ function metal(v, at, base, dur, vol) {
 
 /** Wobble a layer's loudness: growls, rattles, flutter. */
 function tremble(layer, v, at, dur, rate, depth) {
+  if (!layer) return;
   const t = v.t + at;
   const l = ctx.createOscillator();
   l.type = 'square';
@@ -212,6 +251,7 @@ export const sfx = {
   shoot() {
     const v = voiceAt(0.8, undefined, undefined, 0.2);
     if (!v) return;
+    v.lite = false; // the pilot's own rifle always sounds whole
     const k = rand(0.93, 1.07);
     tick(v, 0, 0.9, 4200);                                        // the crack of the round leaving
     hiss(v, 0, 0.075, 0.85, 'bandpass', 1900 * k, 0.7);           // muzzle blast
@@ -547,7 +587,8 @@ function hissless(v, cutoff = 900) {
   lp.frequency.value = cutoff;
   lp.Q.value = 0.7;
   lp.connect(v.in);
-  return { in: lp, t: v.t };
+  if (v.rec) v.rec.nodes.push(lp);
+  return { in: lp, t: v.t, rec: v.rec, lite: v.lite };
 }
 
 /** One filtered noise burst straight to a bus: used by the score for far-off creaks. */
@@ -572,6 +613,7 @@ function noise(dur, vol, freq, delay = 0, q = 0.8, dest = sfxBus, type = 'bandpa
 // ---------------------------------------------------------------- the score
 
 // D with a flattened second and fifth: the notes that never quite resolve.
+const BAND_LEVEL = 1.2; // the band against the ambience
 const NOTES = [146.83, 155.56, 174.61, 207.65, 220.0, 261.63, 293.66, 311.13, 349.23, 415.3];
 const CALM = [146.83, 174.61, 220.0, 261.63, 293.66, 349.23];
 
@@ -629,6 +671,11 @@ function buildScore() {
   const dry = ctx.createGain();
   dry.gain.value = 0.7;
   dry.connect(musicBus);
+  // The held layers (drone, its octaves, the night's wrong notes) share one fader.
+  const amb = ctx.createGain();
+  amb.gain.value = 1;
+  amb.connect(dry);
+  amb.connect(reverb);
 
   // A low drone that breathes: two detuned saws and their octave under a slow filter sweep.
   const droneLP = ctx.createBiquadFilter();
@@ -637,9 +684,7 @@ function buildScore() {
   droneLP.Q.value = 2.5;
   const drone = ctx.createGain();
   drone.gain.value = 0.5;
-  droneLP.connect(drone);
-  drone.connect(dry);
-  drone.connect(reverb);
+  droneLP.connect(drone).connect(amb);
   voice('sawtooth', 36.71, 0.34, droneLP);
   voice('sawtooth', 36.71 * 1.007, 0.34, droneLP);
   voice('sine', 73.42, 0.4, droneLP);
@@ -647,15 +692,38 @@ function buildScore() {
   lfo(0.043, 45, droneLP.frequency);
   lfo(0.071, 0.12, drone.gain);
 
+  // The same notes an octave or two up, very quietly. Small speakers cannot reproduce the drone at all, and
+  // without this the score seems to drop out between phrases.
+  const bed = ctx.createGain();
+  bed.gain.value = 0.5;
+  bed.connect(amb);
+  voice('triangle', 146.83, 0.075, bed);
+  voice('sine', 220.0 * 1.002, 0.045, bed);
+  voice('sine', 293.66 * 0.998, 0.025, bed);
+  lfo(0.05, 0.18, bed.gain);
+
+  // The band: drums, bass line, strings, horns and the build-ups. It has its own path to the output, evened
+  // out a little on the way, so the constant drone and wind cannot push it down.
+  const band = ctx.createGain();
+  band.gain.value = BAND_LEVEL;
+  const bandComp = ctx.createDynamicsCompressor();
+  bandComp.threshold.value = -14;
+  bandComp.knee.value = 8;
+  bandComp.ratio.value = 3;
+  bandComp.attack.value = 0.008;
+  bandComp.release.value = 0.2;
+  band.connect(bandComp).connect(musicBus);
+  const bandWet = ctx.createGain();
+  bandWet.gain.value = 0.16;
+  band.connect(bandWet).connect(reverb);
+
   // Night adds the wrong notes underneath: a semitone and a tritone against the root.
   const darkLP = ctx.createBiquadFilter();
   darkLP.type = 'lowpass';
   darkLP.frequency.value = 240;
   const dark = ctx.createGain();
   dark.gain.value = 0;
-  darkLP.connect(dark);
-  dark.connect(dry);
-  dark.connect(reverb);
+  darkLP.connect(dark).connect(amb);
   voice('sawtooth', 77.78, 0.3, darkLP);
   voice('sawtooth', 103.83, 0.2, darkLP);
   voice('sine', 38.89, 0.45, darkLP);
@@ -680,9 +748,10 @@ function buildScore() {
 
   const now = ctx.currentTime;
   M = {
-    reverb, dry, dark, shimmer, wind, whistle, breath, droneLP,
-    nextTone: now + 3, nextPulse: now, nextBreath: now + 1, nextCreak: now + rand(8, 16), nextGust: now,
+    reverb, dry, amb, dark, shimmer, wind, whistle, breath, droneLP, band,
+    nextTone: now + 3, nextBreath: now + 1, nextCreak: now + rand(8, 16), nextGust: now,
     night: 0, threat: 0, moodAt: 0,
+    drive: 0, step: 0, nextStep: 0, rise: null, // how hard the rhythm is driving, and where the sequencer is
   };
 }
 
@@ -728,17 +797,290 @@ function bell(freq, at, vol) {
   }
 }
 
-function thump(at, vol) {
+/** A big skin drum. The low thud carries it on good speakers, the knock above it on small ones. */
+function drum(at, vol, pitch = 1, dest = M.band) {
   const o = ctx.createOscillator();
-  o.frequency.setValueAtTime(62, at);
-  o.frequency.exponentialRampToValueAtTime(34, at + 0.22);
+  o.frequency.setValueAtTime(118 * pitch, at);
+  o.frequency.exponentialRampToValueAtTime(46 * pitch, at + 0.17);
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, at);
-  g.gain.linearRampToValueAtTime(vol, at + 0.015);
-  g.gain.exponentialRampToValueAtTime(0.0001, at + 0.32);
-  o.connect(g).connect(M.dry);
+  g.gain.linearRampToValueAtTime(vol * 0.85, at + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + 0.36);
+  o.connect(g).connect(dest);
   o.start(at);
   o.stop(at + 0.4);
+  const o2 = ctx.createOscillator();
+  o2.type = 'triangle';
+  o2.frequency.setValueAtTime(236 * pitch, at);
+  o2.frequency.exponentialRampToValueAtTime(100 * pitch, at + 0.09);
+  const g2 = ctx.createGain();
+  g2.gain.setValueAtTime(0.0001, at);
+  g2.gain.linearRampToValueAtTime(vol * 0.5, at + 0.004);
+  g2.gain.exponentialRampToValueAtTime(0.0001, at + 0.13);
+  o2.connect(g2).connect(dest);
+  o2.start(at);
+  o2.stop(at + 0.16);
+  const n = ctx.createBufferSource();
+  n.buffer = noiseBuf;
+  const f = ctx.createBiquadFilter();
+  f.type = 'bandpass';
+  f.frequency.value = 300 * pitch;
+  f.Q.value = 1.1;
+  const gn = ctx.createGain();
+  gn.gain.setValueAtTime(vol * 0.8, at);
+  gn.gain.exponentialRampToValueAtTime(0.0001, at + 0.07);
+  n.connect(f).connect(gn).connect(dest);
+  n.start(at, Math.random() * 1.5);
+  n.stop(at + 0.09);
+}
+
+/** One note of the bass line: a plucked, growling low string. `bright` opens it up as the fight heats. */
+function bassNote(at, freq, dur, vol, bright) {
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 3;
+  f.frequency.setValueAtTime(freq * (4 + bright * 7), at);
+  f.frequency.exponentialRampToValueAtTime(freq * 1.6, at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  f.connect(g).connect(M.band);
+  for (const [mult, level] of [[1, 1], [2.004, 0.45]]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq * mult;
+    const og = ctx.createGain();
+    og.gain.value = level;
+    o.connect(og).connect(f);
+    o.start(at);
+    o.stop(at + dur + 0.03);
+  }
+}
+
+/** A short bowed stab: the nervous repeated figure in the strings. */
+function stab(at, freq, dur, vol) {
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.frequency.value = 2600;
+  f.Q.value = 0.8;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  f.connect(g).connect(M.band);
+  for (const mult of [0.996, 1.004, 2.002]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq * mult;
+    const og = ctx.createGain();
+    og.gain.value = mult > 1.5 ? 0.3 : 1;
+    o.connect(og).connect(f);
+    o.start(at);
+    o.stop(at + dur + 0.03);
+  }
+}
+
+/** A low horn swell: it opens up as it grows and closes again as it dies. */
+function brass(at, freq, dur, vol) {
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 1.2;
+  f.frequency.setValueAtTime(170, at);
+  f.frequency.exponentialRampToValueAtTime(1300, at + dur * 0.4);
+  f.frequency.exponentialRampToValueAtTime(240, at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + dur * 0.38);
+  g.gain.linearRampToValueAtTime(vol * 0.7, at + dur * 0.6);
+  g.gain.linearRampToValueAtTime(0.0001, at + dur);
+  f.connect(g).connect(M.band);
+  for (const [mult, level] of [[1, 1], [1.006, 0.8], [1.498, 0.4], [2.003, 0.45]]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq * mult;
+    const og = ctx.createGain();
+    og.gain.value = level;
+    o.connect(og).connect(f);
+    o.start(at);
+    o.stop(at + dur + 0.05);
+  }
+}
+
+/** The blow a build-up lands on: a deep boom, a rush of air, and a low wrong chord left hanging. */
+function impactAt(at, dest, size = 1) {
+  const o = ctx.createOscillator();
+  o.frequency.setValueAtTime(64, at);
+  o.frequency.exponentialRampToValueAtTime(26, at + 1.5);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(0.62 * size, at + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + 2);
+  o.connect(g).connect(dest);
+  o.start(at);
+  o.stop(at + 2.1);
+  drum(at, 0.6 * size, 0.8, dest);
+  const n = ctx.createBufferSource();
+  n.buffer = noiseBuf;
+  n.loop = true;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'lowpass';
+  nf.frequency.setValueAtTime(2400, at);
+  nf.frequency.exponentialRampToValueAtTime(120, at + 1.1);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.4 * size, at);
+  ng.gain.exponentialRampToValueAtTime(0.0001, at + 1.3);
+  n.connect(nf).connect(ng).connect(dest);
+  n.start(at, Math.random() * 1.5);
+  n.stop(at + 1.4);
+  // The root with its tritone on top: the chord that never resolves.
+  const cf = ctx.createBiquadFilter();
+  cf.type = 'lowpass';
+  cf.frequency.setValueAtTime(1000, at);
+  cf.frequency.exponentialRampToValueAtTime(170, at + 2.6);
+  const cg = ctx.createGain();
+  cg.gain.setValueAtTime(0.0001, at);
+  cg.gain.linearRampToValueAtTime(0.11 * size, at + 0.03);
+  cg.gain.exponentialRampToValueAtTime(0.0001, at + 3.2);
+  cf.connect(cg).connect(dest);
+  for (const f of [73.42, 103.83, 146.83 * 1.004]) {
+    const c = ctx.createOscillator();
+    c.type = 'sawtooth';
+    c.frequency.value = f;
+    c.connect(cf);
+    c.start(at);
+    c.stop(at + 3.3);
+  }
+}
+
+/** Let go of a build-up that is still climbing. */
+function dropRise(t) {
+  if (!M.rise) return;
+  const out = M.rise.out;
+  out.gain.cancelScheduledValues(t);
+  out.gain.setTargetAtTime(0, t, 0.05);
+  M.rise = null;
+}
+
+/**
+ * A build-up `lead` seconds long: air rushing upward, a rising drone, and a drum roll that tightens,
+ * all landing on one blow at the end.
+ */
+function rise(lead, size) {
+  const t = ctx.currentTime + 0.03, end = t + lead;
+  // One that is about to land is left to land; one still climbing gives way to this.
+  if (M.rise && M.rise.end - t > 0.7) dropRise(t);
+  const out = ctx.createGain();
+  out.gain.value = 1;
+  out.connect(M.band);
+  M.rise = { out, end };
+  setTimeout(() => out.disconnect(), (lead + 6) * 1000);
+
+  const n = ctx.createBufferSource();
+  n.buffer = noiseBuf;
+  n.loop = true;
+  const nf = ctx.createBiquadFilter();
+  nf.type = 'bandpass';
+  nf.Q.value = 1.2;
+  nf.frequency.setValueAtTime(240, t);
+  nf.frequency.exponentialRampToValueAtTime(5200, end);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.0001, t);
+  ng.gain.exponentialRampToValueAtTime(0.11 * size, end);
+  ng.gain.linearRampToValueAtTime(0.0001, end + 0.06);
+  n.connect(nf).connect(ng).connect(out);
+  n.start(t, Math.random() * 1.5);
+  n.stop(end + 0.1);
+
+  const pf = ctx.createBiquadFilter();
+  pf.type = 'lowpass';
+  pf.Q.value = 1.5;
+  pf.frequency.setValueAtTime(260, t);
+  pf.frequency.exponentialRampToValueAtTime(3000, end);
+  const pg = ctx.createGain();
+  pg.gain.setValueAtTime(0.0001, t);
+  pg.gain.exponentialRampToValueAtTime(0.05 * size, end);
+  pg.gain.linearRampToValueAtTime(0.0001, end + 0.06);
+  pf.connect(pg).connect(out);
+  for (const f of [146.83, 207.65, 220.0 * 1.003]) { // root, tritone and fifth, sliding up an octave together
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(f, t);
+    o.frequency.exponentialRampToValueAtTime(f * 2, end);
+    o.connect(pf);
+    o.start(t);
+    o.stop(end + 0.1);
+  }
+
+  let at = t + Math.min(0.4, lead * 0.1), gap = Math.min(0.62, lead / 7);
+  while (at < end - 0.06) {
+    const k = (at - t) / lead;
+    drum(at, (0.1 + 0.34 * k * k) * size, 0.75 + 0.5 * k, out);
+    gap = Math.max(0.075, gap * 0.87);
+    at += gap;
+  }
+  impactAt(end, out, size);
+}
+
+/**
+ * A moment in the game the score should mark.
+ * 'rise' (with `lead` seconds until the moment, and `size` 0..1), 'impact', 'brute', 'fallback', 'dawn'.
+ */
+export function cue(name, lead = 0, size = 1) {
+  if (!ctx || !M) return;
+  const t = ctx.currentTime;
+  if (name === 'rise') {
+    rise(Math.max(0.8, lead), size);
+  } else if (name === 'impact') {
+    if (M.rise && Math.abs(M.rise.end - t) < 0.7) return; // the build-up in flight lands here anyway
+    dropRise(t);
+    impactAt(t + 0.03, M.band, size);
+  } else if (name === 'brute') {
+    // Two horns a semitone apart: something big has arrived.
+    brass(t + 0.05, 73.42, 3.4, 0.17);
+    brass(t + 0.05, 77.78, 3.4, 0.11);
+    drum(t + 0.05, 0.5, 0.6);
+  } else if (name === 'fallback') {
+    // The pressure lets go: two notes falling away.
+    pad(293.66, t + 0.1, 5, 0.1);
+    pad(220.0, t + 1.0, 6, 0.1);
+  } else if (name === 'dawn') {
+    // The one bright chord in the score, kept for a night survived.
+    pad(146.83, t + 0.3, 9, 0.11);
+    pad(220.0, t + 0.7, 9, 0.09);
+    pad(293.66, t + 1.3, 8, 0.08);
+    pad(369.99, t + 2.1, 7, 0.06);
+  }
+}
+
+// The rhythm is a sixteen-step bar that fills in as the fight heats up:
+// a heartbeat, then a slow march, then a driving 3+3+2 with a bass line, restless strings and horns.
+const DRIVE = [0, 3, 6, 8, 11, 14];
+const BASS = [73.42, 73.42, 77.78, 73.42, 73.42, 87.31, 77.78, 73.42];        // D D Eb D | D F Eb D
+const FIGURE = [293.66, 293.66, 311.13, 293.66, 349.23, 293.66, 311.13, 293.66];
+const HORNS = [146.83, 174.61, 155.56, 146.83];
+
+function playStep(n, at, d, len) {
+  const s = n % 16, bar = (n >> 4) % 8;
+  if (d < 0.25) {
+    if (s === 0) drum(at, 0.3, 0.6);                                           // lub
+    if (s === 3) drum(at, 0.17, 0.6);                                          // dub
+  } else if (d < 0.5) {
+    if (s === 0 || s === 8) drum(at, 0.36, 0.8);
+    if (s === 6 || s === 14) drum(at, 0.2, 0.8);
+  } else {
+    const k = (d - 0.5) * 2;
+    if (DRIVE.includes(s)) drum(at, (s === 0 ? 0.44 : s === 8 ? 0.38 : 0.27) * (0.85 + 0.25 * k), 0.85);
+    if (d > 0.75 && (s === 4 || s === 12)) drum(at, 0.2, 1.5);                 // a higher drum answering
+    if (d > 0.75 && bar % 4 === 3 && s >= 12) drum(at, 0.16 + (s - 12) * 0.05, 1.15 + (s - 12) * 0.1); // a fill into the next phrase
+  }
+  if (d >= 0.35) {
+    const sparse = d < 0.6;
+    if (s % (sparse ? 4 : 2) === 0) bassNote(at, BASS[bar], len * (sparse ? 3.2 : 1.7), 0.25 + 0.16 * d + (DRIVE.includes(s) ? 0.08 : 0), d);
+  }
+  if (d >= 0.55 && s % 2 === 0) stab(at, FIGURE[s >> 1], 0.14, 0.09 + 0.1 * (d - 0.55) / 0.45 + (s % 8 === 0 ? 0.035 : 0));
+  if (d >= 0.82 && s % 2 === 1) stab(at, FIGURE[s >> 1] * 2, 0.09, 0.04);     // the same figure an octave up, between the beats
+  if (d >= 0.7 && s === 0 && bar % 2 === 0) brass(at, HORNS[bar >> 1], len * 28, 0.09 + 0.07 * (d - 0.7) / 0.3);
 }
 
 function phrase(at) {
@@ -768,7 +1110,7 @@ function phrase(at) {
  * `mood` is { night: 0..1, threat: 0..1, playing: bool, effort: 0..1 }.
  */
 export function updateMusic(mood) {
-  if (!ctx || !M || ctx.state !== 'running') return;
+  if (!ctx || !M || ctx.state === 'closed') return;
   const t = ctx.currentTime;
   M.night = mood.night;
   M.threat = mood.threat;
@@ -779,9 +1121,21 @@ export function updateMusic(mood) {
     M.dark.gain.setTargetAtTime(mood.night * 0.34, t, 2.5);
     M.shimmer.gain.setTargetAtTime(mood.night * mood.threat * 0.3, t, 1.5);
     M.droneLP.frequency.setTargetAtTime(150 + mood.threat * 140, t, 2);
+    // The drive climbs quickly and lets go slowly, so the rhythm outlasts the moment that raised it.
+    const want = mood.playing ? (mood.intensity !== undefined ? mood.intensity : mood.night * mood.threat) : 0;
+    M.drive += (want - M.drive) * (want > M.drive ? 0.3 : 0.09);
+  }
+  if (mood.playing && (M.drive > 0.12 || mood.night > 0.5)) {
+    if (M.nextStep < t - 0.25) { M.nextStep = t + 0.06; M.step = 0; }           // starting, or back from a stall: begin on a downbeat
+    while (M.nextStep < t + 0.3) {
+      const len = 60 / (82 + 44 * M.drive) / 4;                                // the tempo rises with the drive
+      playStep(M.step, M.nextStep, M.drive, len);
+      M.nextStep += len;
+      M.step = (M.step + 1) % 128;
+    }
   }
   if (t >= M.nextGust) {
-    const gust = rand(0.1, 0.42) * (1 + mood.night * 0.3);
+    const gust = rand(0.1, 0.42) * (1 + mood.night * 0.3) * (1 - 0.55 * M.drive); // the wind gives way when the band is driving
     M.wind.gain.gain.setTargetAtTime(gust, t, rand(1.2, 3));
     M.wind.filter.frequency.setTargetAtTime(rand(200, 520), t, 2);
     M.whistle.gain.gain.setTargetAtTime(gust > 0.3 ? rand(0.02, 0.07) : 0.004, t, 2);
@@ -791,13 +1145,6 @@ export function updateMusic(mood) {
   if (t >= M.nextTone) {
     phrase(t + 0.05);
     M.nextTone = t + (mood.night > 0.5 ? rand(3.5, 7) : rand(7, 13));
-  }
-  if (mood.night > 0.5 && mood.playing && t >= M.nextPulse) {
-    // A slow double thump, like a pulse heard through the suit. It quickens as they close in.
-    const v = 0.22 + mood.threat * 0.3;
-    thump(t + 0.02, v);
-    thump(t + 0.27, v * 0.6);
-    M.nextPulse = t + 1.55 - mood.threat * 0.7;
   }
   if (t >= M.nextCreak) {
     // Far-off metal settling in the cold.
@@ -825,3 +1172,10 @@ export function updateMusic(mood) {
     M.nextBreath = t + 1;
   }
 }
+
+/** Numbers for checking the sound engine's health: how many sounds were started, and how hard the limiter is working. */
+export function audioStats() {
+  return ctx ? { state: ctx.state, time: ctx.currentTime, reduction: limiter.reduction, ...stat } : null;
+}
+export function audioContext() { return ctx; }
+export function audioDebug() { return { ctx, M, musicBus, sfxBus }; }

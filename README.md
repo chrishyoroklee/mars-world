@@ -3,8 +3,9 @@
 A browser game about building and defending an outpost on Mars.
 
 By day you place drills, turrets, barriers and habitat domes around the command hub.
-At dusk, creatures come out of the regolith and attack whatever is lit. Each night you
-survive starts a new sol with a bigger wave. The run ends when your suit or the hub is destroyed.
+At dusk, creatures come out of the regolith and attack whatever is lit. A night comes in waves:
+they charge, fall back to regroup when you break them, and come again from another side. Each night you
+survive starts a new sol with a bigger army. The run ends when your suit or the hub is destroyed.
 
 ## Play it locally
 
@@ -42,9 +43,10 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | --- | --- | --- | --- |
 | Starting ore | 130 | 100 | 90 |
 | Build time per day | 45 s | 40 s | 35 s |
-| Creature health | ×1, +14% a sol | ×1.2, +17% a sol | ×1.4, +20% a sol |
+| Creature health | ×1, +16.5% a sol | ×1.2, +21% a sol | ×1.4, +22% a sol |
 | Creature damage | ×1 | ×1.2 | ×1.45 |
-| Wave size | ×1 | ×1.15 | ×1.3 |
+| Army size | ×1 | ×1.15 | ×1.3 |
+| Pause between waves | 8 s | 6 s | 4.5 s |
 | Each extra turret costs | +15 | +20 | +25 |
 | Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
 | Turret damage to brutes | 60% | 50% | 35% |
@@ -54,6 +56,18 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 No base holds forever: creature health compounds each sol while every further turret, drill and dome costs more
 than the last. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
 The numbers live in `DIFFICULTY` at the top of `js/main.js`.
+
+### How a night goes
+
+The night's army is split into two waves on the first sols, three from sol 3 and four from sol 6, each bigger than
+the one before. A wave comes from one side. When you have cut it down to under a third, the survivors run back out of
+turret range and wait there, and after a short pause the next wave joins them from another side. Brutes never retreat.
+The final wave comes from every front at once, and if its last few hang back they are driven in. The HUD shows the wave
+number, where it is coming from, and the countdown to the next one.
+
+The score follows the fight. It is a slow pulse during a pause, a march as a wave closes in and a full drive when the
+creatures reach the base, with a build-up that lands as each wave arrives and a longer one over the last seconds of
+daylight.
 
 ## Pilots, saved runs and rankings
 
@@ -122,13 +136,16 @@ radians, clockwise from north. Distances are metres.
 | `ticks` | How long to hold the action, 1 to 600 |
 
 **An observation** holds `tick`, `time`, `seed`, `difficulty`, `done`, `result` (`'hub'` or `'suit'` once it is over),
-`sol`, `phase` (`'day'` or `'night'`), `duskIn`, `hostilesLeft`, `ore`, `kills`, `built`, `contacts` (the bearings the
-next wave comes from), `costs` (what each structure costs right now), and:
+`sol`, `phase` (`'day'` or `'night'`), `duskIn`, `hostilesLeft` (everything still to kill tonight, later waves
+included), `ore`, `kills`, `built`, `contacts` (the bearings tonight's army comes from), `costs` (what each structure
+costs right now), `wave` (by night: `number`, `of`, `stage` which is `'attack'` or `'lull'`, `from`, and in a lull
+`nextIn` seconds and `nextFrom`; `null` by day), and:
 
 - `player`: `x y z heading pitch hp maxHp grounded canFire`
 - `hub`: `hp maxHp`
 - `structures[]`: `id type x z yaw hp maxHp ready`
-- `enemies[]`: `id kind x y z hp maxHp distance bearing emerged inSight target`. `inSight` is true when a shot aimed
+- `enemies[]`: `id kind x y z hp maxHp distance bearing emerged inSight fleeing target`. `fleeing` is true while it is
+  falling back between waves. `inSight` is true when a shot aimed
   at it now would land: no ground and none of your own structures in the way
 - `pickups[]`: `x z value` (ore left by the dead; walk over it)
 - `spits[]`: `x y z vx vy vz` (spitter shots in the air)
@@ -140,7 +157,7 @@ the run ends`. The parts are in `info` (`kills`, `nightsHeld`, `hubDamage`, `sui
 Two ready-made drivers are in `agents/`:
 
 - `agents/example.mjs`: a small scripted pilot in Node with Playwright. It builds by day and shoots by night, and in
-  testing held 13 sols on Easy, 7 to 9 on Medium and 1 to 5 on Hard, at roughly 35 times real speed.
+  testing held 13 to 14 sols on Easy, 9 on Medium and 5 on Hard, at roughly 35 times real speed.
 
   ```bash
   node agents/example.mjs http://localhost:8080/ medium 7
