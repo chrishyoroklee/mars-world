@@ -1,10 +1,13 @@
 // Who is playing, their saved run, and the rankings.
 //
-// Two back ends sit behind one interface:
-//   cloud  - inside a Claude artifact, the viewer's Claude sign-in is the account. Their callsign,
-//            saved run and best score live in the artifact's database and follow them across devices.
-//   guest  - everywhere else (or when the viewer may not write), everything stays in this browser.
-// A hosted version of the game would add a third back end here and leave the rest of the game alone.
+// Three back ends sit behind one interface:
+//   cloud, in Claude  - inside a Claude artifact, the viewer's Claude sign-in is the account. Their callsign,
+//                       saved run and best score live in the artifact's database and follow them across devices.
+//   cloud, hosted     - on the public site, each browser signs in anonymously to Supabase (js/supabase.js) and
+//                       becomes one pilot: same callsign, saved run and shared rankings, tied to that browser.
+//   guest             - everywhere else (or when the viewer may not write), everything stays in this browser.
+
+import { SUPABASE } from './config.js';
 
 const KEY = { profile: 'rf-profile', save: 'rf-save', runs: 'rf-runs', legacyBest: 'rf-best-sols' };
 
@@ -48,6 +51,8 @@ export function cleanCallsign(raw) {
 export const account = {
   /** 'checking' while the sign-in is being looked up, then 'cloud' or 'guest'. */
   mode: 'checking',
+  /** Which back end answered: 'claude', 'supabase', or '' when there is none. */
+  provider: '',
   /** False when signed in but only allowed to look, not write: play then stays in this browser. */
   canWrite: true,
   /** True once shared rankings can be read, even for a guest. */
@@ -62,7 +67,7 @@ export const account = {
   save: null,
 };
 
-let db = null;       // the artifact database, when this view has one
+let db = null;       // the shared database, when this view has one
 let uid = null;      // this viewer's id inside that database
 let posted = null;   // the ranking row this viewer has on the board
 let postedAtLoad = null;
@@ -138,12 +143,19 @@ function withTimeout(promise, ms) {
 /** Look up the viewer's sign-in. Safe to call anywhere: with no platform it settles as a guest. */
 export async function initAccount() {
   const use = window.claude && typeof window.claude.use === 'function' ? window.claude.use.bind(window.claude) : null;
-  if (!use) { account.mode = 'guest'; notify(); return; }
+  // The hosted back end is for the public site. A copy opened from this machine, or an agent's run, stays in
+  // the browser, so neither fills the shared board (window.__rfOnline turns it on for a local check).
+  const local = ['localhost', '127.0.0.1', '[::1]', ''].includes(location.hostname);
+  const hosted = !use && SUPABASE.url && SUPABASE.key && (!local || window.__rfOnline) && !/^#agent/.test(location.hash);
+  if (!use && !hosted) { account.mode = 'guest'; notify(); return; }
   // The platform can take a long time to answer "no": show guest play meanwhile and upgrade if it says yes.
   const guestTimer = setTimeout(() => { if (account.mode === 'checking') { account.mode = 'guest'; notify(); } }, 6000);
   try {
-    const [user, store] = await Promise.all([use('user'), use('db')]);
+    let user, store;
+    if (use) [user, store] = await Promise.all([use('user'), use('db')]);
+    else ({ user, db: store } = await withTimeout((await import('./supabase.js')).openSupabase(SUPABASE), 12000));
     db = store || null;
+    account.provider = !db ? '' : use ? 'claude' : 'supabase';
     account.sharedBoard = !!db;
     uid = user && db ? await user.id() : null;
     if (uid) {
@@ -291,6 +303,18 @@ function readBoard() {
   return boardRead;
 }
 
+const levelRead = new Map();
+/** One difficulty of the hosted board, reused for a few seconds unless the viewer's own score has changed. */
+function readLevel(mode, mine) {
+  const key = mode + ':' + (mine ? mine.sols + '/' + mine.kills : '');
+  const held = levelRead.get(mode);
+  if (held && held.key === key && Date.now() - held.at < 5000) return held.read;
+  const read = withTimeout(db.board(mode, mine), 10000);
+  levelRead.set(mode, { key, at: Date.now(), read });
+  read.catch(() => { levelRead.delete(mode); });
+  return read;
+}
+
 /**
  * The rankings for one difficulty: { scope, rows: [{ rank, name, sols, kills, built, me }], total }.
  * scope 'everyone' is one best run per signed-in pilot, the top 25 plus the viewer's own row if it sits lower;
@@ -299,7 +323,21 @@ function readBoard() {
 export async function loadRankings(mode) {
   mode = asMode(mode, 'medium');
   const line = (id, name, r, me) => ({ id, me, name, sols: r.sols, kills: r.kills, built: int(r.built, 1e5) });
-  if (db) {
+  if (db && db.board) {
+    try {
+      // The viewer's own row comes from what this page holds, which may be newer than the board's copy.
+      const mine = uid && posted && posted[mode] ? posted[mode] : null;
+      const got = await readLevel(mode, mine);
+      const rows = got.rows.filter((r) => r.id !== uid).map((r) => line(r.id, cleanCallsign(r.name) || 'UNNAMED', { sols: int(r.sols, 9999), kills: int(r.kills, 1e7), built: r.built }, false));
+      if (mine) rows.push(line(uid, cleanCallsign(posted.name) || 'UNNAMED', mine, true));
+      rows.sort(order);
+      rows.forEach((r, i) => { r.rank = i + 1; });
+      const top = rows.slice(0, 25);
+      const own = rows.find((r) => r.me);
+      if (own && own.rank > 25) { own.rank = Math.max(26, got.ahead + 1); top.push(own); }
+      return { scope: 'everyone', rows: top, total: Math.max(got.total, rows.length) };
+    } catch (e) { /* fall through to this device's history */ }
+  } else if (db) {
     try {
       const snap = await readBoard();
       const rows = [];

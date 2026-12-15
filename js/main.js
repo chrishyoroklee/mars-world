@@ -1175,7 +1175,9 @@ function renderAccount() {
   const synced = account.mode === 'cloud' && account.canWrite;
   status.classList.toggle('on', synced);
   setText(status, account.mode === 'checking' ? 'CHECKING SIGN-IN…'
+    : synced && account.provider === 'supabase' ? 'ONLINE · YOUR RUN AND BEST SCORES SAVE TO THIS BROWSER’S PILOT, AND YOUR CALLSIGN SHOWS ON THE SHARED RANKINGS'
     : synced ? 'SIGNED IN WITH CLAUDE · YOUR RUN AND BEST SCORE SAVE TO YOUR ACCOUNT, AND YOUR CALLSIGN SHOWS ON THE RANKINGS'
+    : account.mode === 'cloud' && account.provider === 'supabase' ? 'THE RANKINGS REFUSED THIS BROWSER’S WRITES · YOUR RUN SAVES IN THIS BROWSER ONLY'
     : account.mode === 'cloud' ? 'SIGNED IN WITH VIEW ACCESS · YOUR RUN SAVES IN THIS BROWSER ONLY'
     : 'GUEST · YOUR RUN SAVES IN THIS BROWSER ONLY');
   for (const el of gradeButtons) el.setAttribute('aria-pressed', String(el.dataset.mode === account.difficulty));
@@ -1256,7 +1258,7 @@ function showRanks(mode) {
     $('ranks-scope').textContent = !rows.length ? 'No ' + DIFFICULTY[mode].name.toLowerCase() + ' runs on the board yet. Hold the outpost through one night to post the first.'
       : scope === 'everyone' ? 'Every pilot’s best ' + DIFFICULTY[mode].name.toLowerCase() + ' run: most sols held, then most kills.'
       : account.sharedBoard ? 'The shared board could not be reached. These are the runs from this browser.'
-      : 'Runs from this browser. The shared board appears when the game is opened in Claude by a signed-in pilot.';
+      : 'Runs from this browser. The shared rankings are on the public site, and in Claude for a signed-in pilot.';
     const body = $('ranks-rows');
     for (const r of rows) {
       const tr = document.createElement('tr');
@@ -1276,7 +1278,8 @@ function showRanks(mode) {
     }
     const posts = account.mode === 'cloud' && account.canWrite;
     $('ranks-you').textContent = (account.best[mode].sols ? 'Your best: ' + account.best[mode].sols + ' sols. ' : '')
-      + (scope === 'everyone' && !posts ? 'You can read this board, but your access to this page does not let you post to it.' : '');
+      + (scope !== 'everyone' || posts ? '' : account.provider === 'supabase' ? 'You can read this board, but this browser could not sign in to post to it.'
+        : 'You can read this board, but your access to this page does not let you post to it.');
   });
 }
 

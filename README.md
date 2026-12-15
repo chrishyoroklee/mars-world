@@ -111,10 +111,54 @@ Where this is kept depends on where the game runs (`js/account.js`):
 | --- | --- | --- |
 | Opened as a Claude artifact by someone who may write to it (the owner, or people given Contributor access or above) | Your Claude sign-in | Kept in the artifact's database: they follow you across devices, and your best run is posted to the shared board |
 | The same artifact opened by anyone else (view access, or signed out) | Guest | Kept in this browser. The shared board can be read by signed-in visitors but not posted to |
-| Anywhere else (local server, a static host) | Guest | Kept in this browser. The board lists this browser's own runs |
+| The public site (GitHub Pages, or any other host that is not your own machine) | One pilot per browser, signed in anonymously to Supabase | Kept in the Supabase project: the callsign, the run in progress and the best run on each level, with a board shared by everyone who plays there |
+| A local server, or the public site when Supabase cannot be reached or refuses the sign-in | Guest | Kept in this browser. The board lists this browser's own runs (or the shared board, read-only, if it can be read) |
 
 Scores are sent by the browser, so the board suits friends rather than a contested competition.
-A public sign-up with accounts for anyone needs a hosted backend; `js/account.js` is the one file that would gain it.
+The database refuses values that cannot be right (a malformed callsign, more than 500 sols, a kill count no run could reach), and nobody can write another pilot's rows.
+
+### The Supabase back end
+
+The public site talks to one Supabase project. Three things make it up:
+
+- `js/config.js` holds the project URL and its **publishable** key. Both are public by design: the key lets a browser act as one signed-in player and nothing more. No secret key belongs in this repository.
+- `supabase/migrations/` holds the database: tables `scores`, `profiles` and `saves`, each with row-level security, so a pilot reads and writes only their own rows while everyone may read the rankings.
+- `js/supabase.js` signs the browser in anonymously and maps the game's reads and writes onto those tables.
+
+To point the game at a project of your own:
+
+1. Create a project at supabase.com, and in **Authentication → Sign In / Providers** switch on **Allow anonymous sign-ins**.
+2. Run the SQL in `supabase/migrations/` once, either pasted into the dashboard's **SQL Editor** or with the CLI:
+
+   ```bash
+   npx supabase link --project-ref <your-project-ref>
+   ```
+
+   ```bash
+   npx supabase db push
+   ```
+
+3. Put the project URL and publishable key (**Settings → API Keys**) in `js/config.js`, and deploy.
+
+An anonymous pilot belongs to one browser: clearing its site data, or playing on another device, starts a new pilot.
+A copy served from `localhost` stays in the browser so that development does not fill the shared board;
+set `window.__rfOnline = true` before the page loads to make a local copy use the project.
+The agent step mode never uses it.
+
+#### Rebuilding the Supabase client
+
+`js/vendor/supabase-js-2.120.1.mjs` is `@supabase/supabase-js` at that exact version, bundled into one file so the
+site loads nothing extra from a CDN. To move to another version, in an empty folder:
+
+```bash
+npm install --save-exact @supabase/supabase-js@<version> esbuild
+```
+
+```bash
+echo "export { createClient } from '@supabase/supabase-js';" > entry.mjs && npx esbuild entry.mjs --bundle --format=esm --platform=browser --target=es2020 --minify --legal-comments=none --outfile=supabase-js-<version>.mjs
+```
+
+Copy the result into `js/vendor/` and update the `client` path in `js/config.js`.
 
 ## Playing it with an agent
 
@@ -239,7 +283,10 @@ here too.
 | `js/world.js` | Renderer, sky, sun and moon cycle, terrain and its textures, rocks, particles, final image pass |
 | `js/models.js` | Astronaut, structures and creatures, built from primitives |
 | `js/audio.js` | Synthesised sound: layered, positioned effects for weapons, creatures, construction and the suit; the ambient score; wind and breathing |
-| `js/account.js` | Callsign, saved run, personal bests and rankings, with a Claude-account store and a browser-only fallback |
+| `js/account.js` | Callsign, saved run, personal bests and rankings, with a Claude-account store, a Supabase store and a browser-only fallback |
+| `js/supabase.js`, `js/config.js` | The Supabase store for the public site, and the project it points at (public values only) |
+| `js/vendor/` | The pinned Supabase client build |
+| `supabase/` | The database as migrations, and the Supabase CLI's project settings |
 | `js/util.js` | Math helpers, terrain noise and the seeded dice |
 | `agents/` | An example scripted pilot (Node) and a Python environment class, both driving `window.RedFoothold` |
 
