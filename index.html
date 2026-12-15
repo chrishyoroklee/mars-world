@@ -90,6 +90,9 @@ button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 .slot.sel{border-color:var(--ice);background:rgba(18,44,54,.75)}
 .slot.poor .cost{color:var(--alarm)}
 .slot.poor .name{color:var(--dim)}
+.slot.gun{border-color:rgba(255,180,84,.45)}
+.slot.gun .cost{color:var(--amber)}
+.slot.gun.poor .cost{color:var(--alarm)}
 #hint{position:absolute;left:50%;bottom:92px;transform:translateX(-50%);color:var(--bone);font-size:10px;letter-spacing:.08em;
   text-shadow:0 1px 6px #000;white-space:nowrap;opacity:.85}
 
@@ -110,10 +113,10 @@ button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 .overlay{position:fixed;inset:0;display:flex;padding:clamp(16px,4vw,48px)}
 #menu{align-items:flex-start;justify-content:space-between;gap:24px;flex-wrap:wrap;overflow-y:auto;touch-action:pan-y;
   background:linear-gradient(to top,rgba(18,9,7,.88) 0%,rgba(18,9,7,.35) 45%,rgba(18,9,7,0) 70%)}
-#brief{max-width:680px;margin-top:auto;display:flex;flex-direction:column;gap:14px}
+#brief{max-width:760px;margin-top:auto;display:flex;flex-direction:column;gap:14px}
 #deck{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}
 #actions{display:flex;flex-direction:column;gap:10px}
-#actions .go{align-self:stretch;text-align:left}
+#actions .go{align-self:stretch;text-align:left;font-size:22px;padding:13px 18px}
 #site{align-self:flex-start;padding:5px 9px;background:var(--panel);letter-spacing:.16em;font-size:10px;color:var(--amber)}
 h1{font-family:var(--display);font-weight:800;font-size:clamp(64px,min(13vw,21vh),168px);line-height:.78;letter-spacing:.005em;
   text-transform:uppercase;color:var(--bone);text-wrap:balance}
@@ -159,6 +162,8 @@ h1 em{font-style:normal;color:var(--alarm)}
 
 #pause,#over{align-items:center;justify-content:center;background:rgba(18,9,7,.72)}
 #over-rank{color:var(--ice);font-weight:600;letter-spacing:.12em;font-size:11px}
+#over .cap{font-size:10px;font-weight:600;letter-spacing:.16em;color:var(--amber)}
+#over-grade{width:100%}
 #ranks{align-items:center;justify-content:center;background:rgba(18,9,7,.9);z-index:5}
 #ranks .card{width:min(600px,100%);max-width:none;max-height:100%}
 #ranks-scroll{width:100%;max-height:44vh;overflow:auto;touch-action:pan-y;border:1px solid var(--line);background:var(--panel)}
@@ -232,7 +237,7 @@ h1 em{font-style:normal;color:var(--alarm)}
     <div id="agent-self"></div>
     <div id="agent-near"></div>
     <div id="agent-last"></div>
-    <div id="agent-keys">TIME MOVES ONLY WHEN YOU ACT · W A S D STEP (SHIFT RUNS) · ARROWS TURN 15° · CLICK A CREATURE OR SPOT: TURN TO IT AND FIRE · SHIFT+CLICK: LOOK ONLY · 1-4 THEN CLICK GROUND: BUILD · ENTER: START NIGHT · PERIOD: WAIT</div>
+    <div id="agent-keys">TIME MOVES ONLY WHEN YOU ACT · W A S D STEP (SHIFT RUNS) · ARROWS TURN 15° · CLICK A CREATURE OR SPOT: TURN TO IT AND FIRE · SHIFT+CLICK: LOOK ONLY · 1-4 THEN CLICK GROUND: BUILD · U: UPGRADE RIFLE · ENTER: START NIGHT · PERIOD: WAIT</div>
   </div>
   <div id="hint"></div>
   <div id="buildbar">
@@ -240,6 +245,7 @@ h1 em{font-style:normal;color:var(--alarm)}
     <button class="slot" type="button" data-type="turret"><span class="key">2</span><span class="cost">50</span><span class="name">TURRET</span><span class="what">auto-fire, 30 m</span></button>
     <button class="slot" type="button" data-type="wall"><span class="key">3</span><span class="cost">15</span><span class="name">BARRIER</span><span class="what">blocks crawlers</span></button>
     <button class="slot" type="button" data-type="dome"><span class="key">4</span><span class="cost">120</span><span class="name">HAB DOME</span><span class="what">+25 suit, heals you</span></button>
+    <button class="slot gun" type="button" data-type="rifle"><span class="key">5 · U</span><span class="cost">60</span><span class="name">RIFLE II</span><span class="what">damage 12 → 16</span></button>
   </div>
 
   <div id="touch" hidden>
@@ -263,7 +269,7 @@ h1 em{font-style:normal;color:var(--alarm)}
       <input id="callsign" type="text" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
       <div id="callsign-note" role="alert" hidden>Not changed. A callsign is 3 to 16 letters, digits, spaces or dashes.</div>
       <div class="cap gap" id="grade-label">DIFFICULTY</div>
-      <div id="grade" class="seg" role="group" aria-labelledby="grade-label">
+      <div id="grade" class="seg grade" role="group" aria-labelledby="grade-label">
         <button type="button" data-mode="easy" aria-pressed="false">EASY</button>
         <button type="button" data-mode="medium" aria-pressed="true">MEDIUM</button>
         <button type="button" data-mode="hard" aria-pressed="false">HARD</button>
@@ -286,6 +292,7 @@ h1 em{font-style:normal;color:var(--alarm)}
     <dt>CLICK</dt><dd>Fire, or place a structure</dd>
     <dt>1 2 3 4</dt><dd>Pick a structure</dd>
     <dt>R · Q</dt><dd>Rotate · cancel placement</dd>
+    <dt>5 or U</dt><dd>Rebuild the rifle for more damage</dd>
     <dt>SHIFT · SPACE</dt><dd>Sprint · jump</dd>
     <dt>ENTER</dt><dd>Start the night early</dd>
     <dt>ESC · M · F</dt><dd>Pause · mute · full screen</dd>
@@ -315,9 +322,16 @@ h1 em{font-style:normal;color:var(--alarm)}
       <dt>BUILT</dt><dd id="tally-built">0</dd>
     </dl>
     <p id="over-rank" role="status"></p>
+    <div class="cap" id="over-grade-label">NEXT RUN</div>
+    <div id="over-grade" class="seg grade" role="group" aria-labelledby="over-grade-label">
+      <button type="button" data-mode="easy" aria-pressed="false">EASY</button>
+      <button type="button" data-mode="medium" aria-pressed="true">MEDIUM</button>
+      <button type="button" data-mode="hard" aria-pressed="false">HARD</button>
+    </div>
     <div class="row">
       <button class="go" id="btn-again" type="button">REDEPLOY</button>
       <button class="go alt" id="btn-ranks-over" type="button">RANKINGS</button>
+      <button class="go alt" id="btn-menu-over" type="button">MENU</button>
     </div>
   </div>
 </div>

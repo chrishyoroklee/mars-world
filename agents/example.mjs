@@ -18,6 +18,9 @@ export function policy(obs, spec, mem) {
     let want = null;
     if (count('drill') < Math.min(2, obs.sol)) want = 'drill';
     else if (count('turret') < 2 + obs.sol * 2) want = 'turret';
+    // Once a few turrets are up, a mark on the rifle every other sol keeps its bite as the creatures toughen.
+    const rifle = obs.player.rifle;
+    if (rifle.upgradeCost !== null && obs.ore >= rifle.upgradeCost && count('turret') >= 3 && rifle.level < Math.floor(obs.sol / 2)) return { upgrade: true, ticks: 1 };
     if (want && obs.ore >= obs.costs[want]) {
       mem.tries = mem.tries || 0;
       const n = count(want) + mem.tries;

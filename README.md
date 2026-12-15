@@ -26,6 +26,7 @@ Then open http://localhost:8080 in a browser.
 | Click | Fire, or place the selected structure |
 | 1 2 3 4 | Pick drill, turret, barrier, hab dome |
 | R / Q | Rotate / cancel placement |
+| 5 or U | Rebuild the rifle to its next mark, for ore |
 | Shift / Space | Sprint / jump |
 | Enter | Start the night early (pays a small ore bonus) |
 | Esc / M / F | Pause / mute / full screen |
@@ -43,10 +44,13 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | --- | --- | --- | --- |
 | Starting ore | 130 | 100 | 90 |
 | Build time per day | 45 s | 40 s | 35 s |
-| Creature health | ×1, +16.5% a sol | ×1.2, +21% a sol | ×1.4, +22% a sol |
+| Creature health | ×1, +16.5% a sol | ×1.2, +22.5% a sol | ×1.4, +24% a sol |
 | Creature damage | ×1 | ×1.2 | ×1.45 |
 | Army size | ×1 | ×1.15 | ×1.3 |
 | Pause between waves | 8 s | 6 s | 4.5 s |
+| Waves a night | 2, then 3 | 2 to 4 | 2 to 5 |
+| How they come | Straight on, one side at a time | A probe, then siege lines, pincers and spearheads | Runners first, brutes early, two sides at once |
+| Rifle marks cost | 50, +40 each | 60, +50 each | 80, +70 each |
 | Each extra turret costs | +15 | +20 | +25 |
 | Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
 | Turret damage to brutes | 60% | 50% | 35% |
@@ -59,15 +63,39 @@ The numbers live in `DIFFICULTY` at the top of `js/main.js`.
 
 ### How a night goes
 
-The night's army is split into two waves on the first sols, three from sol 3 and four from sol 6, each bigger than
-the one before. A wave comes from one side. When you have cut it down to under a third, the survivors run back out of
-turret range and wait there, and after a short pause the next wave joins them from another side. Brutes never retreat.
-The final wave comes from every front at once, and if its last few hang back they are driven in. The HUD shows the wave
-number, where it is coming from, and the countdown to the next one.
+The night's army comes in waves, each bigger than the one before. When you have cut a wave down to under a third,
+the survivors run back out of turret range and wait there, and after a short pause the next wave joins them. Brutes
+never retreat. If the last few of the final wave hang back, they are driven in. The HUD shows the wave number, its
+formation, where it is coming from, and the countdown to the next one.
 
-The score follows the fight. It is a slow pulse during a pause, a march as a wave closes in and a full drive when the
-creatures reach the base, with a build-up that lands as each wave arrives and a longer one over the last seconds of
-daylight.
+Every wave is made of the same three creatures. What changes is the formation, and each difficulty has its own playbook:
+
+| Formation | What it is |
+| --- | --- |
+| Swarm | Crawlers only, from one side |
+| Skirmish line | Crawlers in front, a few spitters behind them |
+| Siege line | Half of it spitters, which surface first and work on your turrets from range |
+| Pincer | Two sides at once |
+| Spearhead | A brute leads and the pack follows it in |
+| Runners | Crawlers a third faster than usual, which never fall back |
+| All fronts | Everything that is left, from every side |
+
+- **Easy** alternates swarms and skirmish lines from one side at a time, and ends on a spearhead on a brute night.
+- **Medium** opens with a swarm to probe, follows with siege lines, pincers or a spearhead, and ends on all fronts.
+- **Hard** opens with runners, sends a spearhead second on a brute night, alternates pincers and siege lines, and ends on all fronts.
+
+### The rifle
+
+The rifle starts at 12 damage a round. Press **5** or **U** to rebuild it to its next mark for ore: each of the nine
+marks adds 4 damage, up to 48, and costs more than the last. It keeps its mark for the whole run, and a saved run
+remembers it. A turret costs less than the later marks, so the choice between more guns and a better one is a real one.
+
+### The score
+
+The music follows the fight. It is a slow pulse during a pause, a march with a ticking hat as a wave closes in, and a
+full drive with a backbeat, bass, a running figure and strings when the creatures reach the base. At the height of a
+fight a theme comes in over the top. A build-up lands as each wave arrives, with a longer one over the last seconds of
+daylight, and each wave of a night plays a step higher than the one before.
 
 ## Pilots, saved runs and rankings
 
@@ -130,7 +158,8 @@ radians, clockwise from north. Distances are metres.
 | `turn`, `tilt` | Radians to turn right, radians to look up (negative for left and down) |
 | `face`, `pitch` | Absolute heading, absolute look angle (-1.05 to 0.62) |
 | `aim` | A creature's `id`, `[x, z]` or `[x, y, z]`: the crosshair stays on it for the whole step |
-| `fire` | `true` to hold the trigger (7.5 shots a second, 12 damage each) |
+| `fire` | `true` to hold the trigger (7.5 shots a second, 12 damage each at mark I) |
+| `upgrade` | `true` to buy the next rifle mark. `info.upgrade` says whether it worked, and why not |
 | `build: { type, x, z, yaw }` | Put up a `drill`, `turret`, `wall` or `dome` within 18 m of the pilot. `info.build` says whether it worked, and why not |
 | `startNight` | `true` to end the day now. The seconds left are banked as ore |
 | `ticks` | How long to hold the action, 1 to 600 |
@@ -138,10 +167,11 @@ radians, clockwise from north. Distances are metres.
 **An observation** holds `tick`, `time`, `seed`, `difficulty`, `done`, `result` (`'hub'` or `'suit'` once it is over),
 `sol`, `phase` (`'day'` or `'night'`), `duskIn`, `hostilesLeft` (everything still to kill tonight, later waves
 included), `ore`, `kills`, `built`, `contacts` (the bearings tonight's army comes from), `costs` (what each structure
-costs right now), `wave` (by night: `number`, `of`, `stage` which is `'attack'` or `'lull'`, `from`, and in a lull
-`nextIn` seconds and `nextFrom`; `null` by day), and:
+costs right now), `wave` (by night: `number`, `of`, `stage` which is `'attack'` or `'lull'`, `kind` which is the
+formation (`swarm`, `line`, `siege`, `pincer`, `spear`, `runners` or `all`), `from`, `nextKind`, and in a lull `nextIn`
+seconds and `nextFrom`; `null` by day), and:
 
-- `player`: `x y z heading pitch hp maxHp grounded canFire`
+- `player`: `x y z heading pitch hp maxHp grounded canFire`, and `rifle`: `level damage upgradeCost` (`upgradeCost` is `null` at the last mark)
 - `hub`: `hp maxHp`
 - `structures[]`: `id type x z yaw hp maxHp ready`
 - `enemies[]`: `id kind x y z hp maxHp distance bearing emerged inSight fleeing target`. `fleeing` is true while it is
@@ -156,8 +186,9 @@ the run ends`. The parts are in `info` (`kills`, `nightsHeld`, `hubDamage`, `sui
 
 Two ready-made drivers are in `agents/`:
 
-- `agents/example.mjs`: a small scripted pilot in Node with Playwright. It builds by day and shoots by night, and in
-  testing held 13 to 14 sols on Easy, 9 on Medium and 5 on Hard, at roughly 35 times real speed.
+- `agents/example.mjs`: a small scripted pilot in Node with Playwright. It builds by day, buys a rifle mark every other sol and
+  shoots by night. In testing it held 14 sols on Easy, 11 on Medium and anything from 2 to 8 on Hard, at roughly 35
+  times real speed.
 
   ```bash
   node agents/example.mjs http://localhost:8080/ medium 7
@@ -179,7 +210,7 @@ For an agent that looks at screenshots and uses the keyboard and mouse, add `#ag
 http://localhost:8080/#agent
 ```
 
-Pick a difficulty and press **Deploy in step mode**. The view never goes full screen and never captures the pointer,
+Pick a difficulty and press **Deploy in step mode · (level)**. The view never goes full screen and never captures the pointer,
 and the picture holds still until the next action. A panel on the left gives the pilot's position and heading, the
 three nearest creatures with their distance and how far left or right they are, and what the last action did.
 
@@ -190,6 +221,7 @@ three nearest creatures with their distance and how far left or right they are, 
 | Click a creature or a spot | Turn to it and fire for 0.2 s |
 | Shift + click | Turn to it without firing |
 | 1 2 3 4, then click the ground | Place that structure there (R rotates, Q or right click cancels) |
+| 5 or U | Buy the next rifle mark (takes no time) |
 | Space | Jump |
 | Enter | Start the night |
 | Period | Wait 0.5 s |

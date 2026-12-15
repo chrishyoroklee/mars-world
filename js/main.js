@@ -39,24 +39,54 @@ const TURRET_RANGE = 30;
 const SWARM = 0.2; // how fast the nights grow: creatures per sol, squared
 const RALLY = 62; // how far out a broken wave falls back to: well beyond the turrets
 const BUILD_REACH = 18; // how far from the pilot a structure can be placed
+// The rifle can be rebuilt for ore, one mark at a time: each mark hits harder and costs more than the last.
+const RIFLE = { damage: 12, perMark: 4, rate: 7.5, marks: 9 };
+const MARK = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+
+// How a wave is put together. Every one is made of the same three creatures: what differs is the mix,
+// the order they surface in, how many sides they use, and whether they will fall back.
+const FORMATION = {
+  swarm: { name: 'SWARM', spit: 0 },                                  // crawlers only
+  line: { name: 'SKIRMISH LINE', spit: 0.2, spitLast: true },         // crawlers in front, a few spitters behind them
+  siege: { name: 'SIEGE LINE', spit: 0.5, spitFirst: true },          // half of it spitters, set up first to work on the guns
+  pincer: { name: 'PINCER', spit: 0.2, fronts: 2 },                   // two sides at once
+  spear: { name: 'SPEARHEAD', spit: 0.15, spitLast: true, bruteFirst: true }, // a brute leads and the pack follows it in
+  runners: { name: 'RUNNERS', spit: 0, pace: 1.3, hold: true },       // fast crawlers that never fall back
+  all: { name: 'ALL FRONTS', spit: 0.25, fronts: 9 },                 // everything left, from every side
+};
+const SPITTER_WORTH = 1.5, RUNNER_WORTH = 1.2; // what one costs out of a wave's strength, in crawlers
+// Which formation each wave of a night takes. `brute` is true on a night that has brutes.
+const PLAYBOOK = {
+  // Easy: they come straight on, one side at a time.
+  easy: (sol, i, last, brute) => (last ? (brute ? 'spear' : sol >= 6 ? 'all' : 'line') : i % 2 ? 'line' : 'swarm'),
+  // Medium: a probe, then they work on the guns, come round the side or send a brute in front. Everything at the end.
+  medium: (sol, i, last, brute) => (last ? 'all' : i === 0 ? 'swarm' : brute && i === 1 ? 'spear' : (sol + i) % 2 ? 'siege' : 'pincer'),
+  // Hard: runners to pin you down, brutes early, two sides at once, the guns picked off from range.
+  hard: (sol, i, last, brute) => (last ? 'all' : i === 0 ? 'runners' : brute && i === 1 ? 'spear' : (sol + i) % 2 ? 'pincer' : 'siege'),
+};
+const WAVES = {
+  easy: (sol) => (sol < 3 ? 2 : 3),
+  medium: (sol) => (sol < 3 ? 2 : sol < 6 ? 3 : 4),
+  hard: (sol) => (sol < 2 ? 2 : sol < 4 ? 3 : sol < 8 ? 4 : 5),
+};
 
 // What each difficulty changes. Creature health compounds every sol (`grow`), while each further turret,
 // drill or dome costs more than the last (`step`), so no base holds forever: the question is how long.
 const DIFFICULTY = {
   easy: {
-    name: 'EASY', blurb: 'More ore, longer days, weaker creatures. A good first landing.',
+    name: 'EASY', blurb: 'More ore, longer days, weaker creatures. They come straight at you, one side at a time. A good first landing.',
     ore: 130, firstDay: 55, day: 45, hp: 1, grow: 1.165, dmg: 1, dmgGrow: 0.04, speed: 1, count: 1, drop: 1, alive: 34,
-    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0, lull: 8,
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0, lull: 8, gun: [50, 40],
   },
   medium: {
-    name: 'MEDIUM', blurb: 'The intended fight. Creatures toughen every sol, spitters hunt your turrets, and brutes shrug off half their fire.',
-    ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.21, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
-    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0, lull: 6,
+    name: 'MEDIUM', blurb: 'The intended fight. They probe first, then pick at your turrets from range, come round the side, or send a brute in front.',
+    ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.225, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0, lull: 6, gun: [60, 50],
   },
   hard: {
-    name: 'HARD', blurb: 'Less ore, shorter days, an extra front. Spitters outrange turrets and brutes barely feel them: you carry the fight.',
-    ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.22, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
-    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1, lull: 4.5,
+    name: 'HARD', blurb: 'Less ore, shorter days, more waves. Runners that never retreat, two sides at once, spitters that outrange your turrets: you carry the fight.',
+    ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.24, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1, lull: 4.5, gun: [80, 70],
   },
 };
 const SENS = 0.0022;
@@ -66,6 +96,7 @@ const SENS = 0.0022;
 const S = {
   screen: 'menu', mode: 'medium', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
   kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0,
+  gun: 0, // the rifle's mark: 0 is the one you land with
   // The night comes in waves: `waves` is the plan, `wave` the one under way, `stage` 'attack' or 'lull'.
   waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false,
 };
@@ -316,7 +347,8 @@ function tryPlace() {
 
 function spawnEnemy(kindName) {
   const kind = KIND[kindName];
-  const from = S.waves[S.wave] ? S.waves[S.wave].bearings : S.bearings;
+  const w = S.waves[S.wave];
+  const from = w ? w.bearings : S.bearings;
   const bearing = from[Math.floor(chance() * from.length)] + grand(-0.32, 0.32);
   const r = grand(72, 92);
   const x = Math.sin(bearing) * r, z = -Math.cos(bearing) * r;
@@ -326,10 +358,10 @@ function spawnEnemy(kindName) {
   const hp = kind.hp * d.hp * Math.pow(d.grow, age);
   enemies.push({
     id: ++uid, kindName, kind, group, shell, legs, hp, maxHp: hp, r: kind.r,
-    speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * grand(0.9, 1.1),
+    speed: kind.speed * d.speed * Math.min(1.3, 1 + 0.02 * age) * grand(0.9, 1.1) * (w && kindName === 'crawler' ? w.pace : 1),
     dmg: kind.dmg * d.dmg * (1 + d.dmgGrow * age),
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: grand(0.5), flash: 0, rise: 0,
-    step: rand(6), dead: false, facing: 0, call: rand(1.5, 6), home: bearing, flee: false,
+    step: rand(6), dead: false, facing: 0, call: rand(1.5, 6), home: bearing, flee: false, hold: !!(w && w.hold),
   });
   sfx.emerge(x, z, kindName);
   puff(x, heightAt(x, z) + 0.2, z, 9, 2.5 * kind.scale, 0.7 * kind.scale, 2.2);
@@ -550,8 +582,30 @@ function hurtPlayer(dmg) {
   if (player.hp <= 0) { player.hp = 0; gameOver('suit'); }
 }
 
+const rifleDamage = (mark) => RIFLE.damage + RIFLE.perMark * mark;
+/** What the next mark of the rifle costs, or null once it is at its last. */
+const rifleCost = () => (S.gun >= RIFLE.marks ? null : DIFFICULTY[S.mode].gun[0] + DIFFICULTY[S.mode].gun[1] * S.gun);
+
+/** Spend ore on the next mark of the rifle. Returns { ok, level, damage, cost } or { ok: false, reason }. */
+function upgradeRifle() {
+  if (S.screen !== 'playing') return { ok: false, reason: 'NOT IN A RUN' };
+  const cost = rifleCost();
+  if (cost === null) { sfx.deny(); return { ok: false, reason: 'THE RIFLE IS AT ITS LAST MARK' }; }
+  if (S.ore < cost) { sfx.deny(); showBanner('NOT ENOUGH ORE', 'RIFLE MARK ' + MARK[S.gun + 1] + ' COSTS ' + cost, 'alarm', 1.4); return { ok: false, reason: 'NOT ENOUGH ORE' }; }
+  S.ore -= cost;
+  S.gun++;
+  const x = player.pos.x, y = player.pos.y + 1.3, z = player.pos.z;
+  emit(x, y, z, ICE, 30, 5, 0.7);
+  flash(x, y, z, ICE, 120);
+  sfx.upgrade(S.gun);
+  showBanner('RIFLE MARK ' + MARK[S.gun], 'DAMAGE ' + rifleDamage(S.gun - 1) + ' → ' + rifleDamage(S.gun), '', 2);
+  saveSoon();
+  return { ok: true, level: S.gun, damage: rifleDamage(S.gun), cost };
+}
+
+const _tint = [0, 0, 0];
 function shoot() {
-  player.cool = 1 / 7.5;
+  player.cool = 1 / RIFLE.rate;
   S.shots++;
   let bestT = rayTerrain(camPos, camDir, 170);
   if (bestT < 0) bestT = 170;
@@ -570,16 +624,19 @@ function shoot() {
   _b.copy(camPos).addScaledVector(camDir, bestT);
   const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
   _a.set(player.pos.x + cy * 0.4 - sy * 1.25, player.pos.y + 1.32, player.pos.z - sy * 0.4 - cy * 1.25);
-  fireTracer(_a, _b, AMBER, 0.07);
-  emit(_a.x, _a.y, _a.z, AMBER, 3, 2.5, 0.12, 0);
-  flash(_a.x, _a.y, _a.z, AMBER, 90);
+  // A rebuilt rifle burns hotter: the tracer whitens and thickens with each mark.
+  const hot = S.gun / RIFLE.marks;
+  for (let i = 0; i < 3; i++) _tint[i] = lerp(AMBER[i], ICE[i] * 1.5, hot);
+  fireTracer(_a, _b, _tint, 0.07 + 0.07 * hot);
+  emit(_a.x, _a.y, _a.z, _tint, 3 + Math.round(hot * 4), 2.5, 0.12, 0);
+  flash(_a.x, _a.y, _a.z, _tint, 90 + 90 * hot);
   player.kick = Math.min(0.05, player.kick + 0.011);
   S.shake = Math.min(1, S.shake + 0.035);
-  sfx.shoot();
+  sfx.shoot(S.gun);
   if (hit) {
     S.hits++;
     emit(_b.x, _b.y, _b.z, hit.kind.color, 7, 5, 0.35);
-    damageEnemy(hit, 12);
+    damageEnemy(hit, rifleDamage(S.gun));
     const ch = $('crosshair');
     ch.classList.add('hit');
     clearTimeout(shoot.timer);
@@ -746,45 +803,57 @@ function planNight() {
 
 function nightRoster(sol) {
   const d = DIFFICULTY[S.mode];
-  const list = [];
-  const crawlers = Math.round((4 + sol * 2 + Math.floor(sol * sol * SWARM)) * d.count);
-  for (let i = 0; i < crawlers; i++) list.push('crawler');
-  const spitters = sol >= d.spitterFrom ? Math.ceil((sol - d.spitterFrom + 1) / 2 * d.count) : 0;
-  for (let i = 0; i < spitters; i++) list.splice(Math.floor(chance() * list.length), 0, 'spitter');
-  const brutes = sol % d.bruteEvery === 0 ? sol / d.bruteEvery : 0;
-  for (let i = 0; i < brutes; i++) list.push('brute');
-  return list;
+  return {
+    crawlers: Math.round((4 + sol * 2 + Math.floor(sol * sol * SWARM)) * d.count),
+    spitters: sol >= d.spitterFrom ? Math.ceil((sol - d.spitterFrom + 1) / 2 * d.count) : 0,
+    brutes: sol % d.bruteEvery === 0 ? sol / d.bruteEvery : 0,
+  };
 }
 
 /**
- * Split the night's creatures into waves. Each wave is bigger than the one before and comes from one of the
- * contact bearings in turn; the last comes from all of them, and brings the brutes.
+ * Split the night's creatures into waves, each bigger than the one before. The difficulty's playbook picks
+ * a formation for each, and the formation decides its mix, the order it surfaces in and the sides it uses.
  */
 function planWaves(sol) {
-  const all = nightRoster(sol);
-  const rest = all.filter((k) => k !== 'brute');
-  let brutes = all.length - rest.length;
-  const n = Math.min(rest.length, sol < 3 ? 2 : sol < 6 ? 3 : 4);
+  const { crawlers, spitters, brutes } = nightRoster(sol);
+  // The night's strength, counted in crawlers. Each wave spends its share the way its formation likes.
+  const strength = crawlers + spitters * SPITTER_WORTH, sides = S.bearings.length;
+  const canSpit = sol >= DIFFICULTY[S.mode].spitterFrom;
+  const n = Math.max(1, Math.min(Math.floor(strength / 2), WAVES[S.mode](sol)));
   const weight = (i) => 1 + i * 0.45;
-  let total = 0;
-  for (let i = 0; i < n; i++) total += weight(i);
-  const waves = [], start = Math.floor(chance() * S.bearings.length);
-  let used = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += weight(i);
+  const waves = [], start = Math.floor(chance() * sides);
   for (let i = 0; i < n; i++) {
-    const last = i === n - 1;
-    const size = last ? rest.length - used : Math.max(1, Math.round(rest.length * weight(i) / total));
-    waves.push({
-      list: rest.slice(used, used + size),
-      bearings: last && n > 1 ? S.bearings.slice() : [S.bearings[(start + i) % S.bearings.length]],
-    });
-    used += size;
+    let kind = PLAYBOOK[S.mode](sol, i, i === n - 1 && n > 1, brutes > 0);
+    if ((kind === 'pincer' || kind === 'all') && sides < 2) kind = 'line'; // nothing to come round from
+    if ((kind === 'siege' || kind === 'line') && !canSpit) kind = 'swarm';
+    const f = FORMATION[kind], share = strength * weight(i) / sum;
+    const back = canSpit && f.spit ? Math.max(f.spit >= 0.5 ? 2 : 1, Math.round(share * f.spit / SPITTER_WORTH)) : 0;
+    const pack = Math.max(1, Math.round((share - back * SPITTER_WORTH) / (f.pace ? RUNNER_WORTH : 1)));
+    const bearings = [];
+    for (let j = 0; j < Math.min(f.fronts || 1, sides); j++) bearings.push(S.bearings[(start + i + j) % sides]);
+    waves.push({ kind, name: f.name, pack, back, brutes: 0, bearings, pace: f.pace || 1, hold: !!f.hold });
   }
-  for (let i = n - 1; brutes > 0; i = i > 0 ? i - 1 : n - 1, brutes--) waves[i].list.push('brute');
+  // Brutes: one to lead each spearhead, the rest with the last waves.
+  const heavy = waves.filter((w) => w.kind === 'spear').concat(waves.filter((w) => w.kind !== 'spear').reverse());
+  for (let i = 0; i < brutes; i++) heavy[i % heavy.length].brutes++;
+  for (const w of waves) {
+    const f = FORMATION[w.kind];
+    const pack = Array(w.pack).fill('crawler'), back = Array(w.back).fill('spitter'), big = Array(w.brutes).fill('brute');
+    let list = pack;
+    if (f.spitFirst) list = back.concat(pack);
+    else if (f.spitLast) list = pack.concat(back);
+    else for (let i = 0; i < back.length; i++) list.splice(Math.floor(chance() * (list.length + 1)), 0, 'spitter');
+    w.list = f.bruteFirst ? big.concat(list) : list.concat(big);
+  }
   return waves;
 }
 
 const aliveCount = () => { let n = 0; for (const e of enemies) if (!e.dead) n++; return n; };
 const waveFrom = (w) => w.bearings.map(compassName).join(' · ');
+/** A wave in words: "SIEGE LINE FROM NE". */
+const waveLabel = (w) => w.name + (w.kind === 'all' ? ' · ' : ' FROM ') + waveFrom(w);
 
 /** Send the next wave. Its creatures surface far out, so the music has their whole approach to build over. */
 function beginWave() {
@@ -798,10 +867,11 @@ function beginWave() {
   S.rush = false;
   S.spawnT = S.wave === 0 ? 2.2 : 0.4;
   // About how long the first of them take to come within reach of the guns.
-  const lead = clamp(50 / (KIND.crawler.speed * d.speed * Math.min(1.3, 1 + 0.02 * (S.sol - 1))), 6, 11) + S.spawnT;
+  const lead = clamp(50 / (KIND.crawler.speed * d.speed * w.pace * Math.min(1.3, 1 + 0.02 * (S.sol - 1))), 5, 11) + S.spawnT;
+  cue('wave', S.wave);
   cue('rise', lead, last ? 1 : 0.7);
   if (S.wave > 0) {
-    showBanner(last ? 'FINAL WAVE' : 'WAVE ' + (S.wave + 1) + ' OF ' + S.waves.length, (w.bearings.length > 1 ? 'ALL FRONTS · ' : 'FROM ') + waveFrom(w), 'alarm', 3);
+    showBanner(last ? 'FINAL WAVE' : 'WAVE ' + (S.wave + 1) + ' OF ' + S.waves.length, waveLabel(w), 'alarm', 3);
     sfx.emerge(player.pos.x + Math.sin(w.bearings[0]) * 30, player.pos.z - Math.cos(w.bearings[0]) * 30, 'crawler');
   }
 }
@@ -812,12 +882,12 @@ function beginLull() {
   S.stageT = DIFFICULTY[S.mode].lull;
   let running = 0;
   for (const e of enemies) {
-    if (e.dead || e.kindName === 'brute') continue; // a brute never backs off
+    if (e.dead || e.hold || e.kindName === 'brute') continue; // brutes and runners never back off
     e.flee = true;
     running++;
   }
   const next = S.waves[S.wave + 1];
-  showBanner(running ? 'THEY ARE FALLING BACK' : 'WAVE ' + (S.wave + 1) + ' BROKEN', 'NEXT ' + (next.bearings.length > 1 ? 'ON ALL FRONTS · ' : 'FROM ') + waveFrom(next), '', 3);
+  showBanner(running ? 'THEY ARE FALLING BACK' : 'WAVE ' + (S.wave + 1) + ' BROKEN', 'NEXT · ' + waveLabel(next), '', 3);
   cue('fallback');
 }
 
@@ -828,7 +898,7 @@ function startNight(early) {
   S.phase = 'night';
   S.waves = planWaves(S.sol);
   S.wave = -1;
-  showBanner('NIGHT ' + pad2(S.sol), S.waves.length + ' WAVES · FIRST FROM ' + waveFrom(S.waves[0]), 'alarm', 3);
+  showBanner('NIGHT ' + pad2(S.sol), S.waves.length + ' WAVES · ' + waveLabel(S.waves[0]), 'alarm', 3);
   sfx.dusk();
   cue('impact'); // lands on its own if the dusk build-up is already about to
   beginWave();
@@ -908,7 +978,8 @@ function intensity() {
   const closing = clamp(1 - (nearest - 24) / 56, 0, 1);
   const last = S.wave === S.waves.length - 1 && S.stage === 'attack';
   const danger = (hub && hub.hp < hub.maxHp * 0.35) || player.hp < player.maxHp * 0.3;
-  return clamp(0.15 + 0.4 * closing + 0.3 * Math.min(1, engaged / 9) + (last && closing > 0.3 ? 0.1 : 0) + (danger ? 0.15 : 0), 0, 1);
+  // A wave under way never drops below the march; a lull falls back to the heartbeat.
+  return clamp((S.stage === 'lull' ? 0.15 : 0.27) + 0.4 * closing + 0.3 * Math.min(1, engaged / 6) + (last && closing > 0.3 ? 0.1 : 0) + (danger ? 0.15 : 0), 0, 1);
 }
 
 // ---------------------------------------------------------------- saved runs
@@ -919,7 +990,7 @@ const r2 = (n) => Math.round(n * 100) / 100;
 function snapshot() {
   return {
     v: 1, mode: S.mode, sol: S.sol, ore: Math.floor(S.ore), timer: r2(Math.max(0, S.timer)), dayT: r2(S.dayT),
-    kills: S.kills, built: S.built, bearings: S.bearings.map(r2),
+    kills: S.kills, built: S.built, gun: S.gun, bearings: S.bearings.map(r2),
     hp: Math.ceil(player.hp), px: r2(player.pos.x), pz: r2(player.pos.z), yaw: r2(player.yaw),
     structures: structures.filter((s) => !s.dead).map((s) => [s.type, r2(s.pos.x), r2(s.pos.z), r2(s.yaw), Math.ceil(s.hp)]),
   };
@@ -956,7 +1027,7 @@ function readSave(raw) {
     mode: MODES.includes(raw.mode) ? raw.mode : 'easy', // runs saved before levels existed used the old, gentler rules
     sol: Math.floor(num(raw.sol, 1, 9999, 1)), ore: Math.floor(num(raw.ore, 0, 1e6, 0)),
     timer: num(raw.timer, 0, 60, 0), dayT: num(raw.dayT, 0, 1, 0),
-    kills: Math.floor(num(raw.kills, 0, 1e7, 0)), built: Math.floor(num(raw.built, 0, 1e5, 0)),
+    kills: Math.floor(num(raw.kills, 0, 1e7, 0)), built: Math.floor(num(raw.built, 0, 1e5, 0)), gun: Math.floor(num(raw.gun, 0, RIFLE.marks, 0)),
     bearings: Array.isArray(raw.bearings) ? raw.bearings.filter(Number.isFinite).slice(0, 3) : [],
     hp: num(raw.hp, 1, 1e4, 100), px: num(raw.px, -WORLD_RADIUS, WORLD_RADIUS, 3), pz: num(raw.pz, -WORLD_RADIUS, WORLD_RADIUS, -11),
     yaw: num(raw.yaw, -1e3, 1e3, 0.25), structures: list,
@@ -1005,7 +1076,7 @@ function resetGame(save, mode) {
   uid = 0;
   S.mode = save ? save.mode : mode || account.difficulty;
   const d = DIFFICULTY[S.mode];
-  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false });
+  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, gun: 0, waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   S.bearings = [];
@@ -1018,7 +1089,7 @@ function resetGame(save, mode) {
     }
     // Resume in daylight with at least a short build window, the sun where it was.
     const timer = Math.max(15, save.timer), sunAt = Math.min(0.8, save.dayT);
-    Object.assign(S, { sol: save.sol, ore: save.ore, kills: save.kills, built: save.built, timer, dayLen: timer, dayFrom: sunAt, dayT: sunAt, bearings: save.bearings });
+    Object.assign(S, { sol: save.sol, ore: save.ore, kills: save.kills, built: save.built, gun: save.gun, timer, dayLen: timer, dayFrom: sunAt, dayT: sunAt, bearings: save.bearings });
     player.hp = clamp(save.hp, 20, player.maxHp);
     player.pos.set(save.px, 0, save.pz);
     player.yaw = save.yaw;
@@ -1092,7 +1163,7 @@ function gameOver(why) {
 // ---------------------------------------------------------------- pilot, saves and rankings on screen
 
 let heldSave = null; // the saved run, checked and ready to load
-const gradeButtons = [...document.querySelectorAll('#grade button')];
+const gradeButtons = [...document.querySelectorAll('.grade button')];
 const rankTabs = [...document.querySelectorAll('#ranks-tabs button')];
 let ranksMode = 'medium'; // which difficulty the rankings panel is showing
 let eraseArmedUntil = 0;
@@ -1115,19 +1186,26 @@ function renderAccount() {
   heldSave = AGENT_HASH ? null : readSave(account.save);
   $('agent-note').hidden = !AGENT_HASH;
   const go = $('btn-continue'), fresh = $('btn-start');
+  const pick = DIFFICULTY[account.difficulty].name;
   go.hidden = !heldSave;
-  if (heldSave) setText(go, 'CONTINUE SOL ' + pad2(heldSave.sol) + ' · ' + DIFFICULTY[heldSave.mode].name);
-  fresh.classList.toggle('alt', !!heldSave);
+  // The buttons say which level they start, and the one that matches the level picked above is the main one:
+  // a saved run on another level must not be the easy thing to press.
+  const other = !!heldSave && heldSave.mode !== account.difficulty;
+  if (heldSave) setText(go, 'CONTINUE ' + DIFFICULTY[heldSave.mode].name + ' · SOL ' + pad2(heldSave.sol));
+  go.classList.toggle('alt', other);
+  fresh.classList.toggle('alt', !!heldSave && !other);
   const armed = heldSave && performance.now() < eraseArmedUntil;
-  setText(fresh, armed ? 'ERASE SAVED RUN? PRESS AGAIN' : heldSave ? 'NEW RUN' : AGENT_HASH ? 'DEPLOY IN STEP MODE' : 'DEPLOY TO SURFACE');
+  setText(fresh, armed ? 'END SAVED ' + DIFFICULTY[heldSave.mode].name + ' RUN? PRESS AGAIN'
+    : AGENT_HASH ? 'DEPLOY IN STEP MODE · ' + pick : heldSave ? 'NEW ' + pick + ' RUN' : 'DEPLOY · ' + pick);
+  setText($('btn-again'), 'REDEPLOY · ' + pick);
 }
 
 function newRun() {
   // A second press within a few seconds confirms replacing the saved run.
   if (heldSave && performance.now() > eraseArmedUntil) {
-    eraseArmedUntil = performance.now() + 6000;
+    eraseArmedUntil = performance.now() + 10000;
     renderAccount();
-    setTimeout(renderAccount, 6100);
+    setTimeout(renderAccount, 10100);
     return;
   }
   eraseArmedUntil = 0;
@@ -1319,6 +1397,7 @@ window.addEventListener('keydown', (e) => {
   if (digit) { selectBuild(BUILD_ORDER[digit[1] - 1]); sfx.select(); }
   else if (e.code === 'KeyQ' || e.code === 'Escape') { if (buildSel) selectBuild(buildSel); }
   else if (e.code === 'KeyR') { ghostTurn += Math.PI / 4; if (buildSel) sfx.rotate(); }
+  else if (e.code === 'KeyU' || e.code === 'Digit5') buyRifle();
   else if (e.code === 'Enter') startNight(true);
   else if (e.code === 'Space') input.jump = true;
   if (agent) drawAgentPanel();
@@ -1407,6 +1486,12 @@ fireBtn.addEventListener('touchend', fireUp);
 fireBtn.addEventListener('touchcancel', fireUp);
 $('t-jump').addEventListener('touchstart', (e) => { e.preventDefault(); input.jump = true; }, { passive: false });
 
+/** The pilot asks for the next rifle mark, by key or by its slot. In step mode the panel says how it went. */
+function buyRifle() {
+  const r = upgradeRifle();
+  if (agent) agent.note = r.ok ? 'RIFLE REBUILT TO MARK ' + MARK[r.level] + ' · DAMAGE ' + r.damage : "CAN'T UPGRADE: " + r.reason;
+}
+
 function press(id, fn) {
   $(id).addEventListener('click', (e) => { e.currentTarget.blur(); initAudio(); sfx.click(); fn(); });
 }
@@ -1415,6 +1500,7 @@ press('btn-continue', () => { if (heldSave) startGame(heldSave); });
 press('btn-again', () => startGame());
 press('btn-resume', resume);
 press('btn-quit', quitToMenu);
+press('btn-menu-over', quitToMenu);
 press('btn-ranks', openRanks);
 press('btn-ranks-over', openRanks);
 press('btn-ranks-close', closeRanks);
@@ -1433,7 +1519,11 @@ press('start-night', () => {
 for (const el of document.querySelectorAll('.slot')) {
   el.addEventListener('click', () => {
     el.blur();
-    if (S.screen === 'playing' && !(agent && !agent.ui)) { selectBuild(el.dataset.type); sfx.select(); if (agent) drawAgentPanel(); }
+    if (S.screen === 'playing' && !(agent && !agent.ui)) {
+      if (el.dataset.type === 'rifle') buyRifle();
+      else { selectBuild(el.dataset.type); sfx.select(); }
+      if (agent) drawAgentPanel();
+    }
     canvas.focus();
   });
 }
@@ -1473,7 +1563,7 @@ function updateHud(dt) {
   }
   else setText(ui.timer, 'DUSK IN 00:' + pad2(Math.max(0, Math.ceil(S.timer))));
   const facing = night ? S.waves[S.stage === 'lull' ? S.wave + 1 : S.wave] : null;
-  setText(ui.seismic, night ? (facing ? (S.stage === 'lull' ? 'REGROUPING · NEXT FROM ' : 'COMING FROM ') + waveFrom(facing) : '') : 'SEISMIC CONTACT · ' + S.bearings.map(compassName).join(' · '));
+  setText(ui.seismic, night ? (facing ? (S.stage === 'lull' ? 'NEXT · ' : '') + waveLabel(facing) : '') : 'SEISMIC CONTACT · ' + S.bearings.map(compassName).join(' · '));
   ui.startNight.hidden = night;
   setText(ui.ore, String(Math.floor(S.ore)));
 
@@ -1488,6 +1578,14 @@ function updateHud(dt) {
 
   for (const el of ui.slots) {
     const type = el.dataset.type;
+    if (type === 'rifle') {
+      const price = rifleCost();
+      setText(el.children[1], price === null ? 'MAX' : String(price));
+      setText(el.children[2], 'RIFLE ' + MARK[Math.min(RIFLE.marks, S.gun + 1)]);
+      setText(el.children[3], price === null ? 'damage ' + rifleDamage(S.gun) : 'damage ' + rifleDamage(S.gun) + ' → ' + rifleDamage(S.gun + 1));
+      el.classList.toggle('poor', price === null || S.ore < price);
+      continue;
+    }
     el.classList.toggle('sel', buildSel === type);
     const cost = costOf(type);
     setText(el.children[1], String(cost)); // the price climbs with each one standing
@@ -1683,7 +1781,8 @@ function observe() {
     sol: S.sol, phase: S.phase, duskIn: S.phase === 'day' ? r2(Math.max(0, S.timer)) : 0,
     hostilesLeft: S.phase === 'night' ? S.queue.length + aliveCount() + hostilesLater() : 0,
     wave: S.phase !== 'night' ? null : {
-      number: S.wave + 1, of: S.waves.length, stage: S.stage,
+      number: S.wave + 1, of: S.waves.length, stage: S.stage, kind: S.waves[S.wave].kind,
+      nextKind: S.waves[S.wave + 1] ? S.waves[S.wave + 1].kind : null,
       from: S.waves[S.wave].bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)),
       nextIn: S.stage === 'lull' ? r2(Math.max(0, S.stageT)) : null,
       nextFrom: S.waves[S.wave + 1] ? S.waves[S.wave + 1].bearings.map((b) => r2(((b % TWO_PI) + TWO_PI) % TWO_PI)) : null,
@@ -1693,6 +1792,7 @@ function observe() {
     player: {
       x: r2(px), y: r2(player.pos.y), z: r2(pz), heading: r2(headingOf(player.yaw)), pitch: r2(player.pitch),
       hp: r2(player.hp), maxHp: player.maxHp, grounded: player.grounded, canFire: player.cool <= 0,
+      rifle: { level: S.gun, damage: rifleDamage(S.gun), upgradeCost: rifleCost() },
     },
     hub: { hp: hub ? r2(Math.max(0, hub.hp)) : 0, maxHp: hub ? hub.maxHp : 0 },
     costs,
@@ -1717,7 +1817,7 @@ function describeWorld() {
     version: AGENT_VERSION, tickSeconds: TICK, defaultTicks: 6,
     axes: 'x runs east, z runs south, so north is -z. Headings and bearings are radians clockwise from north.',
     worldRadius: WORLD_RADIUS, buildRadius: BUILD_RADIUS, buildReach: BUILD_REACH, turretRange: TURRET_RANGE,
-    rifle: { damage: 12, shotsPerSecond: 7.5 }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
+    rifle: { damage: RIFLE.damage, shotsPerSecond: RIFLE.rate, damagePerMark: RIFLE.perMark, marks: RIFLE.marks, upgradeCost: 'difficulty.gun[0] + difficulty.gun[1] * level' }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
     walkSpeed: 6.2, sprintSpeed: 9.5,
     structures: plain(STRUCT), creatures: plain(KIND), difficulty: plain(DIFFICULTY),
     boulders: boulders.map((b) => ({ x: r2(b.x), z: r2(b.z), r: r2(b.r) })),
@@ -1728,11 +1828,15 @@ function describeWorld() {
       turn: 'radians to turn right (negative for left)', tilt: 'radians to look up (negative for down)',
       face: 'heading to face, radians clockwise from north', pitch: 'absolute look angle, -1.05..0.62',
       aim: 'a creature id, [x, z] or [x, y, z]: keep the crosshair on it for the whole step',
-      fire: 'true to hold the trigger', build: '{ type, x, z, yaw } within buildReach of the pilot',
+      fire: 'true to hold the trigger', upgrade: 'true to buy the next rifle mark (see observation.player.rifle.upgradeCost)', build: '{ type, x, z, yaw } within buildReach of the pilot',
       startNight: 'true to end the day now (banks ore for the seconds left)',
       ticks: 'how many ticks to hold this action for, 1..600 (default 6 = 0.2 s)',
     },
-    waves: 'A night comes in 2 waves (3 from sol 3, 4 from sol 6). A wave breaks when under 30% of it is left: the survivors (not brutes) fall back to ' + RALLY + ' m and wait for difficulty.lull seconds, then return with the next wave. The last wave comes from every contact bearing.',
+    waves: 'A night comes in waves (difficulty decides how many). A wave breaks when under 30% of it is left: the survivors, except brutes and runners, fall back to ' + RALLY + ' m and wait for difficulty.lull seconds, then return with the next wave. observation.wave.kind names the formation.',
+    formations: {
+      swarm: 'crawlers only, one side', line: 'crawlers first, spitters behind them', siege: 'spitters first, most of the night\'s spitters',
+      pincer: 'two sides at once', spear: 'a brute first, the pack behind it', runners: 'crawlers at 1.3x speed that never fall back', all: 'everything left, from every side',
+    },
     reward: 'kills + 20 per night held - 0.05 per hub point lost - 0.05 per suit point lost - 25 when the run ends. The parts are in info.',
   };
 }
@@ -1746,6 +1850,7 @@ function agentStep(a) {
   if (S.screen === 'paused') setScreen('playing');
   if (S.screen === 'playing') {
     if (a.build) info.build = agentBuild(a.build);
+    if (a.upgrade) info.upgrade = upgradeRifle();
     if (a.startNight && S.phase === 'day') { startNight(true); info.startedNight = true; }
     if (num(a.face)) player.yaw = -a.face;
     if (num(a.turn)) player.yaw -= a.turn;
@@ -1790,6 +1895,7 @@ function agentStep(a) {
   const reward = r2(info.kills + 20 * info.nightsHeld - 0.05 * info.hubDamage - 0.05 * info.suitDamage - (done && !was.over ? 25 : 0));
   const said = [];
   if (info.build) said.push(info.build.ok ? 'BUILT ' + STRUCT[info.build.type].name.toUpperCase() + ' #' + info.build.id : "CAN'T BUILD: " + info.build.reason);
+  if (info.upgrade) said.push(info.upgrade.ok ? 'RIFLE REBUILT TO MARK ' + MARK[info.upgrade.level] + ' · DAMAGE ' + info.upgrade.damage : "CAN'T UPGRADE: " + info.upgrade.reason);
   if (info.startedNight) said.push('NIGHT STARTED');
   if (info.shots) said.push('FIRED ' + info.shots + ', HIT ' + info.hits + (info.shotsBlocked ? ' (YOUR OWN STRUCTURE IS IN THE WAY)' : ''));
   if (info.kills) said.push('KILLS +' + info.kills);
@@ -1981,4 +2087,4 @@ requestAnimationFrame(frame);
 // Handy when testing from the browser console.
 window.__cam = camera;
 window.__audio = { audioStats, audioContext, sfx, setListener, updateMusic };
-window.__rf = { S, player, structures, enemies, input, startNight, addOre, damageStructure, damageEnemy, hurtPlayer, tick: update, account, saveNow, costOf, placementProblem, construct };
+window.__rf = { S, planNight, upgradeRifle, player, structures, enemies, input, startNight, addOre, damageStructure, damageEnemy, hurtPlayer, tick: update, account, saveNow, costOf, placementProblem, construct };

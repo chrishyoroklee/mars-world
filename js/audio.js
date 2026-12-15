@@ -248,19 +248,40 @@ let lastKind = '';
 
 export const sfx = {
   // ---- the rifle and the turrets
-  shoot() {
-    const v = voiceAt(0.8, undefined, undefined, 0.2);
+  /** The pilot's rifle. `mark` is how far it has been rebuilt: each one adds weight to the report. */
+  shoot(mark = 0) {
+    const m = Math.min(1, mark / 9);
+    const v = voiceAt(0.8 + 0.12 * m, undefined, undefined, 0.2 + 0.06 * m);
     if (!v) return;
     v.lite = false; // the pilot's own rifle always sounds whole
-    const k = rand(0.93, 1.07);
+    const k = rand(0.93, 1.07) * (1 - 0.22 * m);
     tick(v, 0, 0.9, 4200);                                        // the crack of the round leaving
-    hiss(v, 0, 0.075, 0.85, 'bandpass', 1900 * k, 0.7);           // muzzle blast
-    hiss(v, 0, 0.17, 0.6, 'lowpass', 1100, 0.6, 180);             // the body of the report
-    osc(v, 0, 'sine', 170 * k, 46, 0.13, 0.9);                    // chest thump
+    hiss(v, 0, 0.075 + 0.03 * m, 0.85, 'bandpass', 1900 * k, 0.7); // muzzle blast
+    hiss(v, 0, 0.17 + 0.1 * m, 0.6, 'lowpass', 1100, 0.6, 180);   // the body of the report
+    osc(v, 0, 'sine', 170 * k, 46, 0.13 + 0.06 * m, 0.9);         // chest thump
     osc(v, 0, 'triangle', 340 * k, 95, 0.05, 0.3);
-    hiss(v, 0.02, 0.55, 0.13, 'lowpass', 1500, 0.5, 260, 0.02);   // the report rolling off across the plain
+    if (mark > 0) {
+      osc(v, 0, 'sine', 96 * k, 34, 0.2 + 0.1 * m, 0.35 + 0.4 * m); // the heavier charge behind it
+      osc(v, 0, 'sawtooth', 900 + 500 * m, 240, 0.07, 0.05 + 0.1 * m, 0.002); // a hot, electric edge
+    }
+    hiss(v, 0.02, 0.55 + 0.25 * m, 0.13 + 0.05 * m, 'lowpass', 1500, 0.5, 260, 0.02); // the report rolling off across the plain
     tick(v, 0.058, 0.22, 2600);                                   // the action cycling
     metal(v, 0.06, 1750 * k, 0.05, 0.05);
+  },
+  /** The rifle rebuilt to its next mark: seated, charged, ready. */
+  upgrade(mark = 1) {
+    const v = voiceAt(0.8, undefined, undefined, 0.3);
+    if (!v) return;
+    v.lite = false;
+    for (let i = 0; i < 4; i++) { tick(v, i * 0.055, 0.4, 2600 + i * 300); metal(v, i * 0.055, 1500 + i * 180, 0.04, 0.12); }
+    const lp = hissless(v, 2400);
+    osc(lp, 0.2, 'sawtooth', 110, 440, 0.45, 0.22, 0.05);          // the capacitor taking charge
+    osc(lp, 0.2, 'sawtooth', 165, 660, 0.45, 0.12, 0.05);
+    const top = 880 * Math.pow(2, Math.min(mark, 9) / 12);         // a note higher for each mark
+    osc(v, 0.66, 'sine', top, top, 0.6, 0.3, 0.004);
+    osc(v, 0.66, 'sine', top * 1.5, top * 1.5, 0.45, 0.14, 0.004);
+    metal(v, 0.66, 2100, 0.2, 0.12);
+    osc(v, 0.66, 'sine', 120, 50, 0.2, 0.5, 0.004);
   },
   turret(x, z) {
     if (!ctx || !allow('turret', 0.045)) return;
@@ -752,6 +773,7 @@ function buildScore() {
     nextTone: now + 3, nextBreath: now + 1, nextCreak: now + rand(8, 16), nextGust: now,
     night: 0, threat: 0, moodAt: 0,
     drive: 0, step: 0, nextStep: 0, rise: null, // how hard the rhythm is driving, and where the sequencer is
+    lift: 1, liftNext: 1,                        // the key the band is in, as a ratio to its home key
   };
 }
 
@@ -832,6 +854,101 @@ function drum(at, vol, pitch = 1, dest = M.band) {
   n.connect(f).connect(gn).connect(dest);
   n.start(at, Math.random() * 1.5);
   n.stop(at + 0.09);
+}
+
+/** A closed or half-open hat: a tick of filtered noise that keeps the time between the drums. */
+function hat(at, vol, open = 0) {
+  const n = ctx.createBufferSource();
+  n.buffer = noiseBuf;
+  const f = ctx.createBiquadFilter();
+  f.type = 'highpass';
+  f.frequency.value = 6500;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(vol, at);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + 0.035 + open * 0.16);
+  n.connect(f).connect(g).connect(M.band);
+  n.start(at, Math.random() * 1.5);
+  n.stop(at + 0.06 + open * 0.18);
+}
+
+/** The backbeat: a crack of noise over a short low knock. */
+function snare(at, vol) {
+  const n = ctx.createBufferSource();
+  n.buffer = noiseBuf;
+  const f = ctx.createBiquadFilter();
+  f.type = 'bandpass';
+  f.frequency.value = 1900;
+  f.Q.value = 0.6;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(vol, at);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+  n.connect(f).connect(g).connect(M.band);
+  n.start(at, Math.random() * 1.5);
+  n.stop(at + 0.18);
+  const o = ctx.createOscillator();
+  o.type = 'triangle';
+  o.frequency.setValueAtTime(210, at);
+  o.frequency.exponentialRampToValueAtTime(140, at + 0.07);
+  const og = ctx.createGain();
+  og.gain.setValueAtTime(vol * 0.7, at);
+  og.gain.exponentialRampToValueAtTime(0.0001, at + 0.1);
+  o.connect(og).connect(M.band);
+  o.start(at);
+  o.stop(at + 0.12);
+}
+
+/** One plucked note of the running figure: a square wave that opens and snaps shut. */
+function pluck(at, freq, dur, vol, bright) {
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 4;
+  f.frequency.setValueAtTime(500 + 3200 * bright, at);
+  f.frequency.exponentialRampToValueAtTime(380, at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  const o = ctx.createOscillator();
+  o.type = 'square';
+  o.frequency.value = freq;
+  o.connect(f).connect(g).connect(M.band);
+  o.start(at);
+  o.stop(at + dur + 0.02);
+}
+
+/** A note of the theme: a singing lead with a little vibrato, for when the fight is at its height. */
+function lead(at, freq, dur, vol) {
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 1.4;
+  f.frequency.setValueAtTime(900, at);
+  f.frequency.linearRampToValueAtTime(3000, at + Math.min(0.12, dur * 0.4));
+  f.frequency.exponentialRampToValueAtTime(1100, at + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(vol, at + 0.03);
+  g.gain.setValueAtTime(vol, at + dur * 0.7);
+  g.gain.linearRampToValueAtTime(0.0001, at + dur);
+  f.connect(g).connect(M.band);
+  const vib = ctx.createOscillator();
+  vib.frequency.value = 5.6;
+  const depth = ctx.createGain();
+  depth.gain.setValueAtTime(0, at);
+  depth.gain.linearRampToValueAtTime(freq * 0.006, at + Math.min(0.3, dur));
+  vib.connect(depth);
+  vib.start(at);
+  vib.stop(at + dur + 0.05);
+  for (const [type, mult, level] of [['sawtooth', 1, 1], ['sawtooth', 1.005, 0.7], ['square', 0.5, 0.35]]) {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.value = freq * mult;
+    depth.connect(o.frequency);
+    const og = ctx.createGain();
+    og.gain.value = level;
+    o.connect(og).connect(f);
+    o.start(at);
+    o.stop(at + dur + 0.05);
+  }
 }
 
 /** One note of the bass line: a plucked, growling low string. `bright` opens it up as the fight heats. */
@@ -1024,27 +1141,32 @@ function rise(lead, size) {
 
 /**
  * A moment in the game the score should mark.
- * 'rise' (with `lead` seconds until the moment, and `size` 0..1), 'impact', 'brute', 'fallback', 'dawn'.
+ * 'rise' (with `lead` seconds until the moment, and `size` 0..1), 'wave' (with `lead` the wave's number,
+ * from 0), 'impact', 'brute', 'fallback', 'dawn'.
  */
 export function cue(name, lead = 0, size = 1) {
   if (!ctx || !M) return;
   const t = ctx.currentTime;
   if (name === 'rise') {
     rise(Math.max(0.8, lead), size);
+  } else if (name === 'wave') {
+    // Each wave of a night plays a step higher than the last. The change waits for the next bar.
+    M.liftNext = Math.pow(2, LIFT[Math.min(LIFT.length - 1, Math.max(0, lead))] / 12);
   } else if (name === 'impact') {
     if (M.rise && Math.abs(M.rise.end - t) < 0.7) return; // the build-up in flight lands here anyway
     dropRise(t);
     impactAt(t + 0.03, M.band, size);
   } else if (name === 'brute') {
     // Two horns a semitone apart: something big has arrived.
-    brass(t + 0.05, 73.42, 3.4, 0.17);
-    brass(t + 0.05, 77.78, 3.4, 0.11);
+    brass(t + 0.05, 73.42 * M.lift, 3.4, 0.17);
+    brass(t + 0.05, 77.78 * M.lift, 3.4, 0.11);
     drum(t + 0.05, 0.5, 0.6);
   } else if (name === 'fallback') {
     // The pressure lets go: two notes falling away.
     pad(293.66, t + 0.1, 5, 0.1);
     pad(220.0, t + 1.0, 6, 0.1);
   } else if (name === 'dawn') {
+    M.liftNext = 1;
     // The one bright chord in the score, kept for a night survived.
     pad(146.83, t + 0.3, 9, 0.11);
     pad(220.0, t + 0.7, 9, 0.09);
@@ -1053,34 +1175,62 @@ export function cue(name, lead = 0, size = 1) {
   }
 }
 
-// The rhythm is a sixteen-step bar that fills in as the fight heats up:
-// a heartbeat, then a slow march, then a driving 3+3+2 with a bass line, restless strings and horns.
+// The rhythm is a sixteen-step bar that fills in as the fight heats up: a heartbeat, then a march with a
+// ticking hat, then a driving 3+3+2 with a backbeat, a bass line, a running figure, strings and horns,
+// and at its height a theme over the top.
 const DRIVE = [0, 3, 6, 8, 11, 14];
+const LIFT = [0, 2, 3, 5, 7];                                                  // semitones up, wave by wave
 const BASS = [73.42, 73.42, 77.78, 73.42, 73.42, 87.31, 77.78, 73.42];        // D D Eb D | D F Eb D
 const FIGURE = [293.66, 293.66, 311.13, 293.66, 349.23, 293.66, 311.13, 293.66];
 const HORNS = [146.83, 174.61, 155.56, 146.83];
+// The running figure: root, fifth and octave above each bass note, never still.
+const RUN = [1, 2, 1.5, 2, 3, 2, 1.5, 2, 1, 2, 1.5, 2, 3, 4, 3, 2];
+// The theme, a bar at a time: [step, frequency, length in steps]. It follows the bass: D D Eb D | D F Eb D.
+const THEME = [
+  [[0, 587.33, 6], [6, 440.0, 2], [8, 587.33, 4], [12, 698.46, 4]],
+  [[0, 622.25, 2], [2, 587.33, 6], [8, 440.0, 8]],
+  [[0, 466.16, 6], [6, 622.25, 2], [8, 783.99, 8]],
+  [[0, 698.46, 4], [4, 587.33, 4], [8, 440.0, 8]],
+  [[0, 587.33, 6], [6, 440.0, 2], [8, 587.33, 4], [12, 698.46, 4]],
+  [[0, 880.0, 8], [8, 783.99, 4], [12, 698.46, 4]],
+  [[0, 783.99, 6], [6, 622.25, 2], [8, 466.16, 8]],
+  [[0, 587.33, 12]],
+];
 
 function playStep(n, at, d, len) {
   const s = n % 16, bar = (n >> 4) % 8;
+  if (s === 0) M.lift = M.liftNext;                                            // key changes land on a downbeat
+  const up = M.lift;
   if (d < 0.25) {
     if (s === 0) drum(at, 0.3, 0.6);                                           // lub
     if (s === 3) drum(at, 0.17, 0.6);                                          // dub
+    if (d > 0.14 && s % 4 === 2) hat(at, 0.025);
   } else if (d < 0.5) {
     if (s === 0 || s === 8) drum(at, 0.36, 0.8);
     if (s === 6 || s === 14) drum(at, 0.2, 0.8);
+    if (s % 2 === 0) hat(at, s % 4 === 0 ? 0.05 : 0.03);
+    if (d > 0.4 && (s === 4 || s === 12)) snare(at, 0.1);
   } else {
     const k = (d - 0.5) * 2;
     if (DRIVE.includes(s)) drum(at, (s === 0 ? 0.44 : s === 8 ? 0.38 : 0.27) * (0.85 + 0.25 * k), 0.85);
-    if (d > 0.75 && (s === 4 || s === 12)) drum(at, 0.2, 1.5);                 // a higher drum answering
+    if (s === 4 || s === 12) snare(at, 0.16 + 0.1 * k);
+    hat(at, (s % 4 === 2 ? 0.075 : s % 2 === 0 ? 0.05 : 0.028) * (0.7 + 0.5 * k), s === 14 && d > 0.7 ? 1 : 0);
     if (d > 0.75 && bar % 4 === 3 && s >= 12) drum(at, 0.16 + (s - 12) * 0.05, 1.15 + (s - 12) * 0.1); // a fill into the next phrase
+    if (d > 0.75 && bar % 4 === 3 && s >= 12) snare(at, 0.08 + (s - 12) * 0.03);
   }
   if (d >= 0.35) {
     const sparse = d < 0.6;
-    if (s % (sparse ? 4 : 2) === 0) bassNote(at, BASS[bar], len * (sparse ? 3.2 : 1.7), 0.25 + 0.16 * d + (DRIVE.includes(s) ? 0.08 : 0), d);
+    if (s % (sparse ? 4 : 2) === 0) bassNote(at, BASS[bar] * up, len * (sparse ? 3.2 : 1.7), 0.25 + 0.16 * d + (DRIVE.includes(s) ? 0.08 : 0), d);
   }
-  if (d >= 0.55 && s % 2 === 0) stab(at, FIGURE[s >> 1], 0.14, 0.09 + 0.1 * (d - 0.55) / 0.45 + (s % 8 === 0 ? 0.035 : 0));
-  if (d >= 0.82 && s % 2 === 1) stab(at, FIGURE[s >> 1] * 2, 0.09, 0.04);     // the same figure an octave up, between the beats
-  if (d >= 0.7 && s === 0 && bar % 2 === 0) brass(at, HORNS[bar >> 1], len * 28, 0.09 + 0.07 * (d - 0.7) / 0.3);
+  // The running figure comes in with the march, in eighths, and doubles to sixteenths when the drive starts.
+  if (d >= 0.3 && (d >= 0.5 || s % 2 === 0)) {
+    pluck(at, BASS[bar] * 2 * RUN[s] * up, len * (d >= 0.5 ? 1.3 : 2.2), (0.045 + 0.05 * d) * (s % 4 === 0 ? 1.25 : 1), d);
+  }
+  if (d >= 0.55 && s % 2 === 0) stab(at, FIGURE[s >> 1] * up, 0.14, 0.09 + 0.1 * (d - 0.55) / 0.45 + (s % 8 === 0 ? 0.035 : 0));
+  if (d >= 0.7 && s === 0 && bar % 2 === 0) brass(at, HORNS[bar >> 1] * up, len * 28, 0.09 + 0.07 * (d - 0.7) / 0.3);
+  if (d >= 0.78) {
+    for (const [step, freq, steps] of THEME[bar]) if (step === s) lead(at, freq * up, len * steps * 0.95, 0.055 + 0.07 * (d - 0.78) / 0.22);
+  }
 }
 
 function phrase(at) {
@@ -1119,6 +1269,7 @@ export function updateMusic(mood) {
     M.moodAt = t;
     musicBus.gain.setTargetAtTime(mood.playing ? 0.62 : 0.4, t, 1.5);
     M.dark.gain.setTargetAtTime(mood.night * 0.34, t, 2.5);
+    if (mood.night < 0.1) M.liftNext = 1; // by day the band is back in its home key
     M.shimmer.gain.setTargetAtTime(mood.night * mood.threat * 0.3, t, 1.5);
     M.droneLP.frequency.setTargetAtTime(150 + mood.threat * 140, t, 2);
     // The drive climbs quickly and lets go slowly, so the rhythm outlasts the moment that raised it.
@@ -1128,7 +1279,7 @@ export function updateMusic(mood) {
   if (mood.playing && (M.drive > 0.12 || mood.night > 0.5)) {
     if (M.nextStep < t - 0.25) { M.nextStep = t + 0.06; M.step = 0; }           // starting, or back from a stall: begin on a downbeat
     while (M.nextStep < t + 0.3) {
-      const len = 60 / (82 + 44 * M.drive) / 4;                                // the tempo rises with the drive
+      const len = 60 / (94 + 54 * M.drive) / 4;                                // the tempo rises with the drive
       playStep(M.step, M.nextStep, M.drive, len);
       M.nextStep += len;
       M.step = (M.step + 1) % 128;
