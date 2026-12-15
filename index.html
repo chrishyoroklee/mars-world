@@ -68,8 +68,24 @@ button:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 #crosshair i:nth-child(2){left:12px;bottom:0;width:2px;height:8px}
 #crosshair i:nth-child(3){top:12px;left:0;height:2px;width:8px}
 #crosshair i:nth-child(4){top:12px;right:0;height:2px;width:8px}
-#crosshair.hit i{background:var(--alarm)}
-#crosshair.hit{transform:scale(1.25)}
+#hitmark{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;opacity:0}
+#hitmark i{position:absolute;left:16px;width:2px;height:10px;background:#fff;box-shadow:0 0 4px rgba(0,0,0,.9)}
+#hitmark i:nth-child(1){top:0;transform:rotate(-45deg) translateY(-3px)}
+#hitmark i:nth-child(2){top:0;transform:rotate(45deg) translateY(-3px)}
+#hitmark i:nth-child(3){bottom:0;transform:rotate(45deg) translateY(3px)}
+#hitmark i:nth-child(4){bottom:0;transform:rotate(-45deg) translateY(3px)}
+#hitmark.kill i{background:var(--alarm);width:3px;height:12px}
+#dmg{position:absolute;inset:0;overflow:hidden}
+#dmg span{position:absolute;opacity:0;transform:translate(-50%,-50%);font-weight:700;font-size:17px;letter-spacing:.04em;
+  color:#fff;text-shadow:0 0 3px #000,0 0 3px #000,0 2px 6px rgba(0,0,0,.9);-webkit-text-stroke:.6px rgba(0,0,0,.55);font-variant-numeric:tabular-nums;white-space:nowrap}
+#dmg span.heavy{color:var(--amber);font-size:23px}
+#dmg span.kill{color:var(--alarm);font-size:21px;letter-spacing:.16em}
+#target{position:absolute;left:50%;top:calc(50% + 34px);width:150px;margin-left:-75px;text-align:center}
+#target-name{font-size:10px;font-weight:600;letter-spacing:.18em;color:var(--bone);text-shadow:0 0 4px #000}
+#target .bar{height:5px;margin-top:4px;background:rgba(0,0,0,.6);border:1px solid var(--line)}
+#target .bar i{display:block;height:100%;background:var(--alarm);transform-origin:left;transition:transform .08s linear}
+#target.big{width:230px;margin-left:-115px}
+#target.big .bar{height:8px}
 #crosshair.build i{background:var(--ice)}
 
 #vitals{position:absolute;left:16px;bottom:16px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;width:232px}
@@ -226,6 +242,9 @@ h1 em{font-style:normal;color:var(--alarm)}
 
   <div id="banner"><div id="banner-main"></div><div id="banner-sub"></div></div>
   <div id="crosshair"><i></i><i></i><i></i><i></i></div>
+  <div id="hitmark"><i></i><i></i><i></i><i></i></div>
+  <div id="target" hidden><div id="target-name"></div><div class="bar"><i id="target-fill"></i></div></div>
+  <div id="dmg" aria-hidden="true"></div>
 
   <div id="vitals" class="plate">
     <div class="vital"><span>SUIT</span><div class="bar"><i id="suit-fill"></i></div><span class="num" id="suit-num">100</span></div>

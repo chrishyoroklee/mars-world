@@ -297,6 +297,26 @@ export const sfx = {
   },
 
   // ---- rounds arriving
+  /**
+   * The pilot's own round landing, heard at the pilot whatever the range. `left` is the share of the creature's
+   * health still there: the knock climbs in pitch as it weakens, and a kill rings.
+   */
+  confirm(left = 1, killed = false, big = false) {
+    if (!ctx || (!killed && !allow('confirm', 0.04))) return;
+    const v = voiceAt(killed ? 0.8 : 0.6);
+    if (!v) return;
+    v.lite = false;
+    const k = (1.7 - 0.7 * left) * (big ? 0.62 : 1) * rand(0.97, 1.03);
+    hiss(v, 0, 0.05, 1, 'lowpass', 560 * k, 1.4);                 // the round going into the body
+    osc(v, 0, 'triangle', 640 * k, 300 * k, 0.055, 0.55, 0.002);  // the knock that says it landed
+    tick(v, 0, 0.55, 5200);
+    if (big) osc(v, 0, 'sine', 150, 60, 0.12, 0.6, 0.003);        // a brute's bulk taking it
+    if (killed) {
+      hiss(v, 0, 0.14, 0.8, 'lowpass', 380, 1, 110);              // the body giving way
+      osc(v, 0.03, 'sine', 1320, 1320, 0.2, 0.3, 0.003);          // and a clear two-note ring
+      osc(v, 0.085, 'sine', 1980, 1980, 0.22, 0.24, 0.003);
+    }
+  },
   hit(x, z) {
     if (!ctx || !allow('hit', 0.03)) return;
     const v = voiceAt(2, x, z);

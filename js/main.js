@@ -27,7 +27,7 @@ const BUILD_ORDER = ['drill', 'turret', 'wall', 'dome'];
 const KIND = {
   crawler: { hp: 30, speed: 5.2, dmg: 7, every: 0.9, r: 0.75, scale: 1, h: 0.6, hitR: 0.95, ore: 5, color: [3, 0.5, 2.8] },
   spitter: { hp: 45, speed: 3.8, dmg: 9, every: 2.4, r: 0.8, scale: 1.15, h: 0.7, hitR: 1.0, ore: 10, color: [1.6, 3, 0.5], ranged: true, range: 20 },
-  brute: { hp: 420, speed: 2.9, dmg: 32, every: 1.3, r: 1.9, scale: 2.6, h: 0.6, hitR: 0.9, ore: 60, color: [3.2, 0.6, 0.4] },
+  brute: { hp: 230, speed: 2.9, dmg: 22, every: 1.5, r: 1.9, scale: 2.6, h: 0.6, hitR: 0.9, ore: 60, color: [3.2, 0.6, 0.4] },
 };
 
 const AMBER = [3, 1.9, 0.7], ICE = [1.1, 2.5, 3], WHITE = [2.5, 2.5, 2.5];
@@ -39,8 +39,9 @@ const TURRET_RANGE = 30;
 const SWARM = 0.2; // how fast the nights grow: creatures per sol, squared
 const RALLY = 62; // how far out a broken wave falls back to: well beyond the turrets
 const BUILD_REACH = 18; // how far from the pilot a structure can be placed
-// The rifle can be rebuilt for ore, one mark at a time: each mark hits harder and costs more than the last.
-const RIFLE = { damage: 12, perMark: 4, rate: 7.5, marks: 9 };
+// The rifle can be rebuilt for ore, one mark at a time. Each mark adds more than the one before it:
+// 12, 20, 30, 42, 56, 72, 90, 110, 132 and 156 damage a round.
+const RIFLE = { damage: 12, rate: 7.5, marks: 9 };
 const MARK = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
 
 // How a wave is put together. Every one is made of the same three creatures: what differs is the mix,
@@ -76,17 +77,17 @@ const DIFFICULTY = {
   easy: {
     name: 'EASY', blurb: 'More ore, longer days, weaker creatures. They come straight at you, one side at a time. A good first landing.',
     ore: 130, firstDay: 55, day: 45, hp: 1, grow: 1.165, dmg: 1, dmgGrow: 0.04, speed: 1, count: 1, drop: 1, alive: 34,
-    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.6, fronts: 0, lull: 8, gun: [50, 40],
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.8, fronts: 0, lull: 8, gun: [50, 40],
   },
   medium: {
     name: 'MEDIUM', blurb: 'The intended fight. They probe first, then pick at your turrets from range, come round the side, or send a brute in front.',
     ore: 100, firstDay: 50, day: 40, hp: 1.2, grow: 1.225, dmg: 1.2, dmgGrow: 0.05, speed: 1.08, count: 1.15, drop: 0.9, alive: 42,
-    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.5, fronts: 0, lull: 6, gun: [60, 50],
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.7, fronts: 0, lull: 6, gun: [60, 50],
   },
   hard: {
     name: 'HARD', blurb: 'Less ore, shorter days, more waves. Runners that never retreat, two sides at once, spitters that outrange your turrets: you carry the fight.',
     ore: 90, firstDay: 45, day: 35, hp: 1.4, grow: 1.24, dmg: 1.45, dmgGrow: 0.06, speed: 1.15, count: 1.3, drop: 0.8, alive: 50,
-    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.35, fronts: 1, lull: 4.5, gun: [80, 70],
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.55, fronts: 1, lull: 4.5, gun: [80, 70],
   },
 };
 const SENS = 0.0022;
@@ -261,7 +262,7 @@ function updateStructures(dt) {
           emit(_a.x, _a.y, _a.z, ICE, 2, 2, 0.15);
           flash(_a.x, _a.y, _a.z, ICE, 45);
           sfx.turret(s.pos.x, s.pos.z);
-          // A brute's plating turns most of a turret round; the rifle goes through it.
+          // A brute's plating turns part of a turret round; the rifle goes through it.
           if (best.kindName === 'brute') { damageEnemy(best, 9 * DIFFICULTY[S.mode].plating); sfx.clank(best.pos.x, best.pos.z); }
           else damageEnemy(best, 9);
         }
@@ -362,6 +363,7 @@ function spawnEnemy(kindName) {
     dmg: kind.dmg * d.dmg * (1 + d.dmgGrow * age),
     pos: new T.Vector3(x, heightAt(x, z), z), target: null, think: 0, atk: grand(0.5), flash: 0, rise: 0,
     step: rand(6), dead: false, facing: 0, call: rand(1.5, 6), home: bearing, flee: false, hold: !!(w && w.hold),
+    kvx: 0, kvz: 0, // the shove a rifle round gave it, in metres a second
   });
   sfx.emerge(x, z, kindName);
   puff(x, heightAt(x, z) + 0.2, z, 9, 2.5 * kind.scale, 0.7 * kind.scale, 2.2);
@@ -379,11 +381,12 @@ function pickTarget(e) {
   return best;
 }
 
+/** Hurt a creature. Returns true if that killed it. */
 function damageEnemy(e, dmg) {
-  if (e.dead) return;
+  if (e.dead) return false;
   e.hp -= dmg;
-  e.flash = 0.09;
-  if (e.hp > 0) { sfx.hit(e.pos.x, e.pos.z); return; }
+  e.flash = 0.08;
+  if (e.hp > 0) { sfx.hit(e.pos.x, e.pos.z); return false; }
   e.dead = true;
   S.kills++;
   const k = e.kind, y = e.pos.y + k.h * k.scale;
@@ -397,6 +400,7 @@ function damageEnemy(e, dmg) {
   for (let i = 0; i < drops; i++) dropOre(e.pos.x + grand(-1, 1) * (drops - 1) * 0.4, e.pos.z + grand(-1, 1) * (drops - 1) * 0.4, k.ore * DIFFICULTY[S.mode].drop / drops);
   scene.remove(e.group);
   e.shell.dispose();
+  return true;
 }
 
 function strike(e) {
@@ -459,7 +463,7 @@ function updateEnemies(dt) {
 
     if (moving) {
       const pace = e.flee ? e.speed * 1.3 : e.speed;
-      let vx = dx * pace, vz = dz * pace;
+      let vx = dx * pace + e.kvx, vz = dz * pace + e.kvz;
       for (const o of enemies) {
         if (o === e || o.dead) continue;
         const sx = e.pos.x - o.pos.x, sz = e.pos.z - o.pos.z;
@@ -496,9 +500,13 @@ function updateEnemies(dt) {
     e.group.position.set(e.pos.x, e.pos.y - (1 - e.rise) * 0.9 * e.kind.scale, e.pos.z);
     e.group.rotation.y = e.facing;
     for (let j = 0; j < e.legs.length; j++) e.legs[j].rotation.y = Math.sin(e.step + j * 1.9) * 0.45;
+    const ease = Math.exp(-KNOCK_FADE * dt);
+    e.kvx *= ease; e.kvz *= ease;
     if (e.flash > 0) {
+      // A struck creature flares white and recoils for an instant.
       e.flash -= dt;
-      e.shell.emissive.setScalar(e.flash > 0 ? 1.6 : 0);
+      e.shell.emissive.setScalar(e.flash > 0 ? 2 : 0);
+      if (e.flash > 0) e.group.scale.setScalar(grow * (1 + e.flash * 1.6));
     }
   }
 }
@@ -582,7 +590,7 @@ function hurtPlayer(dmg) {
   if (player.hp <= 0) { player.hp = 0; gameOver('suit'); }
 }
 
-const rifleDamage = (mark) => RIFLE.damage + RIFLE.perMark * mark;
+const rifleDamage = (mark) => RIFLE.damage + 7 * mark + mark * mark;
 /** What the next mark of the rifle costs, or null once it is at its last. */
 const rifleCost = () => (S.gun >= RIFLE.marks ? null : DIFFICULTY[S.mode].gun[0] + DIFFICULTY[S.mode].gun[1] * S.gun);
 
@@ -598,9 +606,54 @@ function upgradeRifle() {
   emit(x, y, z, ICE, 30, 5, 0.7);
   flash(x, y, z, ICE, 120);
   sfx.upgrade(S.gun);
-  showBanner('RIFLE MARK ' + MARK[S.gun], 'DAMAGE ' + rifleDamage(S.gun - 1) + ' → ' + rifleDamage(S.gun), '', 2);
+  showBanner('RIFLE MARK ' + MARK[S.gun], 'DAMAGE ' + rifleDamage(S.gun - 1) + ' → ' + rifleDamage(S.gun) + ' · +' + Math.round((rifleDamage(S.gun) / rifleDamage(S.gun - 1) - 1) * 100) + '%', '', 2.4);
   saveSoon();
   return { ok: true, level: S.gun, damage: rifleDamage(S.gun), cost };
+}
+
+const KNOCK_FADE = 12; // how fast a shove dies away, per second
+
+// ---- what the pilot is told when a round lands: a mark on the sight, the damage, the creature's health, a sound
+const aim = { e: null, until: 0, name: '', left: 0 };
+const numbers = { pool: null, next: 0 };
+const _w = new T.Vector3();
+/** Float a figure up from a point in the world. */
+function floatNumber(at, text, tone) {
+  const box = $('dmg');
+  if (!box || !canvas.clientWidth) return;
+  camera.updateMatrixWorld();
+  _v.copy(at).project(camera);
+  if (_v.z > 1) return;
+  if (!numbers.pool) numbers.pool = Array.from({ length: 14 }, () => box.appendChild(document.createElement('span')));
+  const el = numbers.pool[numbers.next = (numbers.next + 1) % numbers.pool.length];
+  const side = ((numbers.next % 3) - 1) * 30; // fan them out so a burst stays readable
+  el.textContent = text;
+  el.className = tone;
+  el.style.left = ((_v.x * 0.5 + 0.5) * canvas.clientWidth + side).toFixed(0) + 'px';
+  el.style.top = ((-_v.y * 0.5 + 0.5) * canvas.clientHeight).toFixed(0) + 'px';
+  if (el.animate) {
+    el.animate(CALM
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [{ opacity: 1, transform: 'translate(-50%,-50%) scale(1.5)' }, { opacity: 1, transform: 'translate(-50%,-120%) scale(1)', offset: 0.25 }, { opacity: 0, transform: 'translate(-50%,-260%) scale(0.9)' }],
+      { duration: tone === 'kill' ? 900 : 650, easing: 'ease-out', fill: 'forwards' });
+  }
+}
+/** A rifle round has struck a creature. */
+function landed(e, dmg, killed, at) {
+  const left = killed ? 0 : clamp(e.hp / e.maxHp, 0, 1);
+  aim.e = e; aim.name = e.kindName.toUpperCase(); aim.left = left; aim.until = S.time + (killed ? 0.7 : 1.8);
+  // The figure rises from just above the creature, clear of the flare where the round went in.
+  _w.set(e.pos.x, Math.max(at.y, e.pos.y + e.kind.h * e.kind.scale * 2) + 0.5, e.pos.z);
+  floatNumber(_w, killed ? 'KILL' : String(Math.round(dmg)), killed ? 'kill' : dmg >= e.maxHp * 0.25 ? 'heavy' : '');
+  const mark = $('hitmark');
+  if (mark) {
+    mark.className = killed ? 'kill' : 'on';
+    if (mark.animate) mark.animate([{ opacity: 1, transform: 'scale(' + (killed ? 1.7 : 1.25) + ')' }, { opacity: 0, transform: 'scale(1)' }], { duration: killed ? 380 : 170, easing: 'ease-out', fill: 'forwards' });
+  }
+  S.shake = Math.min(1, S.shake + (killed ? 0.1 : 0.03));
+  sfx.confirm(left, killed, e.kindName === 'brute');
+  // Phones that can buzz, buzz.
+  if (isTouch && navigator.vibrate) { try { navigator.vibrate(killed ? 30 : 10); } catch (err) { /* optional */ } }
 }
 
 const _tint = [0, 0, 0];
@@ -635,12 +688,14 @@ function shoot() {
   sfx.shoot(S.gun);
   if (hit) {
     S.hits++;
-    emit(_b.x, _b.y, _b.z, hit.kind.color, 7, 5, 0.35);
-    damageEnemy(hit, rifleDamage(S.gun));
-    const ch = $('crosshair');
-    ch.classList.add('hit');
-    clearTimeout(shoot.timer);
-    shoot.timer = setTimeout(() => ch.classList.remove('hit'), 90);
+    const dmg = rifleDamage(S.gun), share = clamp(dmg / hit.maxHp, 0, 1);
+    emit(_b.x, _b.y, _b.z, hit.kind.color, 8 + Math.round(share * 14), 5 + share * 4, 0.35);
+    emit(_b.x, _b.y, _b.z, WHITE, 3, 6, 0.18);
+    // The round shoves it back: the bigger the bite out of its health, the harder the shove.
+    const shove = Math.min(0.8, share * 1.6) * KNOCK_FADE, flat = Math.hypot(camDir.x, camDir.z) || 1;
+    hit.kvx = camDir.x / flat * shove; hit.kvz = camDir.z / flat * shove;
+    const killed = damageEnemy(hit, dmg);
+    landed(hit, dmg, killed, _b);
   } else if (bestT < 169) {
     if (plate) S.blocked++;
     if (plate) sfx.clank(_b.x, _b.z);
@@ -1542,7 +1597,7 @@ function setText(el, text) {
 const ui = {
   sol: $('sol'), phase: $('phase'), timer: $('timer'), seismic: $('seismic'), ore: $('ore'), hint: $('hint'),
   suit: $('suit-fill'), suitNum: $('suit-num'), hub: $('hub-fill'), hubNum: $('hub-num'),
-  vignette: $('vignette'), crosshair: $('crosshair'), startNight: $('start-night'),
+  vignette: $('vignette'), crosshair: $('crosshair'), target: $('target'), targetName: $('target-name'), targetFill: $('target-fill'), startNight: $('start-night'),
   slots: [...document.querySelectorAll('.slot')],
 };
 
@@ -1569,6 +1624,16 @@ function updateHud(dt) {
   setText(ui.seismic, night ? (facing ? (S.stage === 'lull' ? 'NEXT · ' : '') + waveLabel(facing) : '') : 'SEISMIC CONTACT · ' + S.bearings.map(compassName).join(' · '));
   ui.startNight.hidden = night;
   setText(ui.ore, String(Math.floor(S.ore)));
+
+  // The creature last struck: its name and what is left of it, under the sight.
+  const shown = aim.e && S.time < aim.until;
+  if (shown && !aim.e.dead) aim.left = clamp(aim.e.hp / aim.e.maxHp, 0, 1); // turrets may be on it too
+  ui.target.hidden = !shown;
+  if (shown) {
+    setText(ui.targetName, aim.e.dead ? aim.name + ' DOWN' : aim.name);
+    ui.targetFill.style.transform = `scaleX(${(aim.e.dead ? 0 : aim.left).toFixed(3)})`;
+    ui.target.classList.toggle('big', aim.e.kindName === 'brute');
+  }
 
   const sf = clamp(player.hp / player.maxHp, 0, 1);
   ui.suit.style.transform = `scaleX(${sf.toFixed(3)})`;
@@ -1820,7 +1885,7 @@ function describeWorld() {
     version: AGENT_VERSION, tickSeconds: TICK, defaultTicks: 6,
     axes: 'x runs east, z runs south, so north is -z. Headings and bearings are radians clockwise from north.',
     worldRadius: WORLD_RADIUS, buildRadius: BUILD_RADIUS, buildReach: BUILD_REACH, turretRange: TURRET_RANGE,
-    rifle: { damage: RIFLE.damage, shotsPerSecond: RIFLE.rate, damagePerMark: RIFLE.perMark, marks: RIFLE.marks, upgradeCost: 'difficulty.gun[0] + difficulty.gun[1] * level' }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
+    rifle: { damage: RIFLE.damage, shotsPerSecond: RIFLE.rate, damageAtLevel: 'damage + 7 * level + level * level', damageByLevel: Array.from({ length: RIFLE.marks + 1 }, (_, i) => rifleDamage(i)), marks: RIFLE.marks, knockback: 'a round shoves a creature back by up to 0.8 m, in proportion to the share of its full health the round takes', upgradeCost: 'difficulty.gun[0] + difficulty.gun[1] * level' }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
     walkSpeed: 6.2, sprintSpeed: 9.5,
     structures: plain(STRUCT), creatures: plain(KIND), difficulty: plain(DIFFICULTY),
     boulders: boulders.map((b) => ({ x: r2(b.x), z: r2(b.z), r: r2(b.r) })),

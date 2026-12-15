@@ -53,7 +53,7 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | Rifle marks cost | 50, +40 each | 60, +50 each | 80, +70 each |
 | Each extra turret costs | +15 | +20 | +25 |
 | Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
-| Turret damage to brutes | 60% | 50% | 35% |
+| Turret damage to brutes | 80% | 70% | 55% |
 | Brutes arrive | every 5th sol | every 4th | every 3rd |
 | Attack fronts | up to 3 | up to 3 | up to 4 |
 
@@ -86,9 +86,14 @@ Every wave is made of the same three creatures. What changes is the formation, a
 
 ### The rifle
 
-The rifle starts at 12 damage a round. Press **5** or **U** to rebuild it to its next mark for ore: each of the nine
-marks adds 4 damage, up to 48, and costs more than the last. It keeps its mark for the whole run, and a saved run
-remembers it. A turret costs less than the later marks, so the choice between more guns and a better one is a real one.
+The rifle starts at 12 damage a round. Press **5** or **U** to rebuild it to its next mark for ore. Each of the nine
+marks adds more than the one before it: 12, 20, 30, 42, 56, 72, 90, 110, 132 and finally 156 damage a round. Each mark
+costs more than the last. The rifle keeps its mark for the whole run, and a saved run remembers it.
+
+A round that lands tells you so: a mark flashes on the sight, the damage floats up from the creature, its name and
+remaining health show under the sight, and a knock sounds at your ear that climbs in pitch as the creature weakens
+and rings on a kill. Phones that can vibrate, do. The round also shoves the creature back, harder the bigger the share
+of its health it took, so a rebuilt rifle can hold a brute off.
 
 ### The score
 
