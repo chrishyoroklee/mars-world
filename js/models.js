@@ -278,7 +278,9 @@ function buildCrawler(glowMat, opts = {}) {
     part(g, new T.ConeGeometry(0.05, 0.36, 6), MAT.chitin, sx * 0.14, 0.44, -1.14).rotation.x = -1.9;
   }
   for (let i = 0; i < 4; i++) {
-    part(g, new T.ConeGeometry(0.09, 0.34 - i * 0.03, 5), glowMat, 0, 0.98 - i * 0.03, -0.35 + i * 0.36).rotation.x = 0.5;
+    const spine = part(g, new T.ConeGeometry(0.09, 0.34 - i * 0.03, 5), glowMat, 0, 0.98 - i * 0.03, -0.35 + i * 0.36);
+    spine.rotation.x = 0.5;
+    spine.castShadow = false; // the body's shadow is enough: a horde of these has to stay cheap to draw
   }
   if (opts.sac) part(g, new T.SphereGeometry(0.42, 12, 10), glowMat, 0, 0.98, 0.55);
   if (opts.plates) {
@@ -294,6 +296,7 @@ function buildCrawler(glowMat, opts = {}) {
     upper.rotation.z = sx * 1.05;
     const lower = part(pivot, legGeo, MAT.chitin, sx * 0.68, -0.22, 0);
     lower.rotation.z = sx * -0.28;
+    upper.castShadow = lower.castShadow = false;
     g.add(pivot);
   }
   return g;

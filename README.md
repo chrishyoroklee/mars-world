@@ -44,9 +44,11 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | --- | --- | --- | --- |
 | Starting ore | 130 | 100 | 90 |
 | Build time per day | 45 s | 40 s | 35 s |
-| Creature health | ×1, +16.5% a sol | ×1.2, +22.5% a sol | ×1.4, +24% a sol |
+| Creature health | ×1 | ×1.2 | ×1.4 |
 | Creature damage | ×1 | ×1.2 | ×1.45 |
 | Army size | ×1 | ×1.15 | ×1.3 |
+| The horde swells each sol by | 18% | 20% | 22% |
+| On the field at once | 30, +5 a sol | 36, +5 a sol | 42, +6 a sol |
 | Pause between waves | 8 s | 6 s | 4.5 s |
 | Waves a night | 2, then 3 | 2 to 4 | 2 to 5 |
 | How they come | Straight on, one side at a time | A probe, then siege lines, pincers and spearheads | Runners first, brutes early, two sides at once |
@@ -57,8 +59,10 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | Brutes arrive | every 5th sol | every 4th | every 3rd |
 | Attack fronts | up to 3 | up to 3 | up to 4 |
 
-No base holds forever: creature health compounds each sol while every further turret, drill and dome costs more
-than the last. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
+A creature is exactly as tough, as fast and as dangerous on sol 30 as on sol 1. What grows is the horde: every sol
+brings more of them than the last and lets more be on the field at once (never more than 80), with more brutes among
+them. A night's ore stays about the same however many come, so later on only some of the dead leave a canister.
+No base holds forever: the horde compounds while every further turret, drill and dome costs more than the last. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
 The numbers live in `DIFFICULTY` at the top of `js/main.js`.
 
 ### How a night goes
@@ -89,6 +93,10 @@ Every wave is made of the same three creatures. What changes is the formation, a
 The rifle starts at 12 damage a round. Press **5** or **U** to rebuild it to its next mark for ore. Each of the nine
 marks adds more than the one before it: 12, 20, 30, 42, 56, 72, 90, 110, 132 and finally 156 damage a round. Each mark
 costs more than the last. The rifle keeps its mark for the whole run, and a saved run remembers it.
+
+Because creatures never get tougher, every mark is a lasting gain: a crawler that took three rounds takes one. A round
+also carries what it did not need into the next creature behind, through up to six of them, so a rebuilt rifle
+cuts a lane through a pack.
 
 A round that lands tells you so: a mark flashes on the sight, the damage floats up from the creature, its name and
 remaining health show under the sight, and a knock sounds at your ear that climbs in pitch as the creature weakens

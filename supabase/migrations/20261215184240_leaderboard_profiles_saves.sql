@@ -15,8 +15,9 @@ create table public.scores (
   built integer not null check (built between 0 and 100000),
   updated_at timestamptz not null default now(),
   primary key (user_id, mode),
-  -- A night has only so many creatures in it: this keeps made-up tallies within reason.
-  constraint scores_kills_plausible check (kills <= 500 + 500 * sols)
+  -- The horde grows every night, but a night still has only so many creatures in it:
+  -- this keeps made-up tallies within reason.
+  constraint scores_kills_plausible check (kills <= 10000 * sols)
 );
 
 -- The board is read a difficulty at a time, best first.
