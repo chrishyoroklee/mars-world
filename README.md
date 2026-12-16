@@ -52,8 +52,9 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | Pause between waves | 8 s | 6 s | 4.5 s |
 | Waves a night | 2, then 3 | 2 to 4 | 2 to 5 |
 | How they come | Straight on, one side at a time | A probe, then siege lines, pincers and spearheads | Runners first, brutes early, two sides at once |
-| Rifle marks cost | 50, +40 each | 60, +50 each | 80, +70 each |
+| Rifle marks cost | 50, then ×1.5 each | 60, then ×1.55 each | 80, then ×1.6 each |
 | Each extra turret costs | +15 | +20 | +25 |
+| Ore for a kill (crawler / spitter / brute) | 5 / 10 / 60 | 5 / 9 / 54 | 4 / 8 / 48 |
 | Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
 | Turret damage to brutes | 80% | 70% | 55% |
 | Brutes arrive | every 5th sol | every 4th | every 3rd |
@@ -61,8 +62,9 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 
 A creature is exactly as tough, as fast and as dangerous on sol 30 as on sol 1. What grows is the horde: every sol
 brings more of them than the last and lets more be on the field at once (never more than 80), with more brutes among
-them. A night's ore stays about the same however many come, so later on only some of the dead leave a canister.
-No base holds forever: the horde compounds while every further turret, drill and dome costs more than the last. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
+them. Every kill pays ore at once, so a bigger night pays more.
+No base holds forever: the horde compounds, every further turret, drill and dome costs more than the last (past a
+couple of dozen of one kind, 10% more each time), and each rifle mark costs half as much again as the one before. Spitters go for turrets first, and brutes are plated against turret fire, so the rifle has to do real work.
 The numbers live in `DIFFICULTY` at the top of `js/main.js`.
 
 ### How a night goes

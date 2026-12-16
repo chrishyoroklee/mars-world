@@ -37,7 +37,9 @@ const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
 const TURRET_RANGE = 30;
 const SWARM = 0.2; // how fast the nights grow before the horde swells: creatures per sol, squared
-const FIELD_MAX = 80; // never more creatures than this on the field at once, whatever the sol
+const FIELD_MAX = 80;
+const BRUTE_SWELL = 1; // how closely the number of brutes follows the size of the horde (0: not at all, 1: in step)
+const DEAR = 1.1; // past a couple of dozen of one structure, each further one costs this many times the last // never more creatures than this on the field at once, whatever the sol
 const RALLY = 62; // how far out a broken wave falls back to: well beyond the turrets
 const BUILD_REACH = 18; // how far from the pilot a structure can be placed
 // The rifle can be rebuilt for ore, one mark at a time. Each mark adds more than the one before it:
@@ -80,17 +82,17 @@ const DIFFICULTY = {
   easy: {
     name: 'EASY', blurb: 'More ore, longer days, weaker creatures. They come straight at you, one side at a time. A good first landing.',
     ore: 130, firstDay: 55, day: 45, hp: 1, dmg: 1, speed: 1, count: 1, swell: 1.18, drop: 1, alive: 30, crowd: 5,
-    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.8, fronts: 0, lull: 8, gun: [50, 40],
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.8, fronts: 0, lull: 8, gun: [50, 1.5],
   },
   medium: {
     name: 'MEDIUM', blurb: 'The intended fight. They probe first, then pick at your turrets from range, come round the side, or send a brute in front.',
     ore: 100, firstDay: 50, day: 40, hp: 1.2, dmg: 1.2, speed: 1.08, count: 1.15, swell: 1.2, drop: 0.9, alive: 36, crowd: 5,
-    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.7, fronts: 0, lull: 6, gun: [60, 50],
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.7, fronts: 0, lull: 6, gun: [60, 1.55],
   },
   hard: {
     name: 'HARD', blurb: 'Less ore, shorter days, more waves. Runners that never retreat, two sides at once, spitters that outrange your turrets: you carry the fight.',
     ore: 90, firstDay: 45, day: 35, hp: 1.4, dmg: 1.45, speed: 1.15, count: 1.3, swell: 1.22, drop: 0.8, alive: 42, crowd: 6,
-    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.55, fronts: 1, lull: 4.5, gun: [80, 70],
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.55, fronts: 1, lull: 4.5, gun: [80, 1.6],
   },
 };
 const SENS = 0.0022;
@@ -99,7 +101,7 @@ const SENS = 0.0022;
 
 const S = {
   screen: 'menu', mode: 'medium', phase: 'day', sol: 1, timer: 50, dayLen: 50, dayFrom: 0.3, dayT: 0.3, ore: 100, night: 0,
-  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, bounty: 0, bigBounty: 0,
+  kills: 0, built: 0, queue: [], spawnT: 0, bearings: [], time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0,
   gun: 0, // the rifle's mark: 0 is the one you land with
   // The night comes in waves: `waves` is the plan, `wave` the one under way, `stage` 'attack' or 'lull'.
   waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false,
@@ -289,7 +291,8 @@ function costOf(type) {
   const step = DIFFICULTY[S.mode].step[type] || 0;
   let standing = 0;
   if (step) for (const s of structures) if (!s.dead && s.type === type) standing++;
-  return STRUCT[type].cost + step * standing;
+  // A steady rise at first; a big base then compounds, so the takings of a huge night do not buy a wall of guns.
+  return step ? Math.round(Math.max(STRUCT[type].cost + step * standing, STRUCT[type].cost * Math.pow(DEAR, standing))) : STRUCT[type].cost;
 }
 
 function placementProblem(type, x, z) {
@@ -385,6 +388,9 @@ function pickTarget(e) {
   return best;
 }
 
+/** The ore a creature is worth when it dies. */
+const bountyOf = (e) => Math.round(e.kind.ore * DIFFICULTY[S.mode].drop);
+
 /** Hurt a creature. Returns true if that killed it. */
 function damageEnemy(e, dmg) {
   if (e.dead) return false;
@@ -400,19 +406,9 @@ function damageEnemy(e, dmg) {
   flash(e.pos.x, y + 0.5, e.pos.z, k.color, 60 * k.scale);
   if (e.kindName === 'brute') addShake(0.5, e.pos);
   sfx.kill(e.pos.x, e.pos.z, e.kindName);
-  // The horde shares a night's worth of ore between more bodies as it swells, so a canister still holds what
-  // it always did, and only some of the dead leave one.
-  const worth = k.ore * DIFFICULTY[S.mode].drop;
-  if (e.kindName === 'brute') {
-    S.bigBounty += worth / bruteSwell(S.sol);
-    if (S.bigBounty >= worth - 1e-6) {
-      S.bigBounty -= worth;
-      for (let i = 0; i < 5; i++) dropOre(e.pos.x + grand(-1, 1) * 1.6, e.pos.z + grand(-1, 1) * 1.6, worth / 5);
-    }
-  } else {
-    S.bounty += worth / horde(S.sol);
-    if (S.bounty >= worth) { S.bounty -= worth; dropOre(e.pos.x, e.pos.z, worth); }
-  }
+  // Every kill pays, straight into the store: the bigger the horde, the bigger the night's takings.
+  addOre(bountyOf(e));
+  if (e.kindName === 'brute') sfx.pickup();
   scene.remove(e.group);
   e.shell.dispose();
   return true;
@@ -607,7 +603,7 @@ function hurtPlayer(dmg) {
 
 const rifleDamage = (mark) => RIFLE.damage + 7 * mark + mark * mark;
 /** What the next mark of the rifle costs, or null once it is at its last. */
-const rifleCost = () => (S.gun >= RIFLE.marks ? null : DIFFICULTY[S.mode].gun[0] + DIFFICULTY[S.mode].gun[1] * S.gun);
+const rifleCost = () => (S.gun >= RIFLE.marks ? null : Math.round(DIFFICULTY[S.mode].gun[0] * Math.pow(DIFFICULTY[S.mode].gun[1], S.gun) / 5) * 5);
 
 /** Spend ore on the next mark of the rifle. Returns { ok, level, damage, cost } or { ok: false, reason }. */
 function upgradeRifle() {
@@ -661,7 +657,7 @@ function landed(e, dmg, killed, at, nth = 0) {
   if (nth > 0) {
     // Further down the line: the figure, a little extra jolt, and the kill ring if it fell.
     _w.set(e.pos.x, Math.max(at.y, e.pos.y + e.kind.h * e.kind.scale * 2) + 0.5, e.pos.z);
-    floatNumber(_w, killed ? 'KILL' : String(Math.round(dmg)), killed ? 'kill' : '');
+    floatNumber(_w, killed ? '+' + bountyOf(e) + ' ORE' : String(Math.round(dmg)), killed ? 'kill' : '');
     S.shake = Math.min(1, S.shake + 0.03);
     if (killed) sfx.confirm(0, true, false);
     return;
@@ -669,7 +665,7 @@ function landed(e, dmg, killed, at, nth = 0) {
   aim.e = e; aim.name = e.kindName.toUpperCase(); aim.left = left; aim.until = S.time + (killed ? 0.7 : 1.8);
   // The figure rises from just above the creature, clear of the flare where the round went in.
   _w.set(e.pos.x, Math.max(at.y, e.pos.y + e.kind.h * e.kind.scale * 2) + 0.5, e.pos.z);
-  floatNumber(_w, killed ? 'KILL' : String(Math.round(dmg)), killed ? 'kill' : dmg >= e.maxHp * 0.25 ? 'heavy' : '');
+  floatNumber(_w, killed ? '+' + bountyOf(e) + ' ORE' : String(Math.round(dmg)), killed ? 'kill' : dmg >= e.maxHp * 0.25 ? 'heavy' : '');
   const mark = $('hitmark');
   if (mark) {
     mark.className = killed ? 'kill' : 'on';
@@ -900,7 +896,7 @@ function planNight() {
 /** How many times bigger the horde is on a sol than it was on the first. */
 const horde = (sol) => Math.pow(DIFFICULTY[S.mode].swell, sol - 1);
 /** How many times more brutes a sol brings than its place in the cycle alone would. */
-const bruteSwell = (sol) => Math.max(1, Math.pow(horde(sol) / horde(DIFFICULTY[S.mode].bruteEvery), 0.9));
+const bruteSwell = (sol) => Math.max(1, Math.pow(horde(sol) / horde(DIFFICULTY[S.mode].bruteEvery), BRUTE_SWELL));
 /** How many creatures may be on the field at once. */
 const fieldCap = () => Math.min(FIELD_MAX, DIFFICULTY[S.mode].alive + DIFFICULTY[S.mode].crowd * (S.sol - 1));
 
@@ -1181,7 +1177,7 @@ function resetGame(save, mode) {
   uid = 0;
   S.mode = save ? save.mode : mode || account.difficulty;
   const d = DIFFICULTY[S.mode];
-  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, bounty: 0, bigBounty: 0, gun: 0, waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false });
+  Object.assign(S, { phase: 'day', sol: 1, timer: d.firstDay, dayLen: d.firstDay, dayFrom: 0.3, dayT: 0.3, night: 0, ore: d.ore, kills: 0, built: 0, queue: [], spawnT: 0, time: 0, shake: 0, shots: 0, hits: 0, blocked: 0, lost: 0, gun: 0, waves: [], wave: 0, stage: '', stageT: 0, waveSize: 0, dragT: 0, duskCued: false, rush: false });
   Object.assign(player, { yaw: 0.25, pitch: -0.12, vy: 0, grounded: true, hp: 100, maxHp: 100, cool: 0, hurt: 0, kick: 0, effort: 0 });
   player.pos.set(3, 0, -11);
   S.bearings = [];
@@ -1935,7 +1931,7 @@ function describeWorld() {
     version: AGENT_VERSION, tickSeconds: TICK, defaultTicks: 6,
     axes: 'x runs east, z runs south, so north is -z. Headings and bearings are radians clockwise from north.',
     worldRadius: WORLD_RADIUS, buildRadius: BUILD_RADIUS, buildReach: BUILD_REACH, turretRange: TURRET_RANGE,
-    rifle: { damage: RIFLE.damage, shotsPerSecond: RIFLE.rate, damageAtLevel: 'damage + 7 * level + level * level', damageByLevel: Array.from({ length: RIFLE.marks + 1 }, (_, i) => rifleDamage(i)), marks: RIFLE.marks, pierce: 'a round spends its damage on the first creature in line and carries the rest into the next, through up to ' + PIERCE_MAX, knockback: 'a round shoves a creature back by up to 0.8 m, in proportion to the share of its full health the round takes', upgradeCost: 'difficulty.gun[0] + difficulty.gun[1] * level' }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
+    rifle: { damage: RIFLE.damage, shotsPerSecond: RIFLE.rate, damageAtLevel: 'damage + 7 * level + level * level', damageByLevel: Array.from({ length: RIFLE.marks + 1 }, (_, i) => rifleDamage(i)), marks: RIFLE.marks, pierce: 'a round spends its damage on the first creature in line and carries the rest into the next, through up to ' + PIERCE_MAX, knockback: 'a round shoves a creature back by up to 0.8 m, in proportion to the share of its full health the round takes', upgradeCost: 'difficulty.gun[0] * difficulty.gun[1] ^ level, rounded to 5' }, turret: { damage: 9, shotsPerSecond: 2.5 }, drill: { ore: 3, everySeconds: 4 },
     walkSpeed: 6.2, sprintSpeed: 9.5,
     structures: plain(STRUCT), creatures: plain(KIND), difficulty: plain(DIFFICULTY),
     boulders: boulders.map((b) => ({ x: r2(b.x), z: r2(b.z), r: r2(b.r) })),
@@ -1950,7 +1946,7 @@ function describeWorld() {
       startNight: 'true to end the day now (banks ore for the seconds left)',
       ticks: 'how many ticks to hold this action for, 1..600 (default 6 = 0.2 s)',
     },
-    horde: 'Creatures never get tougher: health, damage and speed are fixed for the whole run by difficulty.hp, .dmg and .speed. Each sol brings difficulty.swell times as many as the last, with more brutes among them, and up to min(' + FIELD_MAX + ', difficulty.alive + difficulty.crowd * (sol - 1)) on the field at once. A night pays about the same ore however many come.',
+    horde: 'Creatures never get tougher: health, damage and speed are fixed for the whole run by difficulty.hp, .dmg and .speed. Each sol brings difficulty.swell times as many as the last, with more brutes among them, and up to min(' + FIELD_MAX + ', difficulty.alive + difficulty.crowd * (sol - 1)) on the field at once. Every kill pays creatures[kind].ore * difficulty.drop ore at once, so a bigger night pays more. Past a couple of dozen of one structure, each further one costs ' + DEAR + ' times the last.',
     waves: 'A night comes in waves (difficulty decides how many). A wave breaks when under 30% of it is left: the survivors, except brutes and runners, fall back to ' + RALLY + ' m and wait for difficulty.lull seconds, then return with the next wave. observation.wave.kind names the formation.',
     formations: {
       swarm: 'crawlers only, one side', line: 'crawlers first, spitters behind them', siege: 'spitters first, most of the night\'s spitters',
