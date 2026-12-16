@@ -55,7 +55,7 @@ Pick Easy, Medium or Hard on the title screen. A run keeps its level, and each l
 | Rifle marks cost | 50, +40 each | 60, +50 each | 80, +70 each |
 | Each extra turret costs | +15 | +20 | +25 |
 | Ore for a kill (crawler / spitter / brute) | 5 / 10 / 60 | 5 / 9 / 54 | 4 / 8 / 48 |
-| Spitter range (turrets reach 30 m) | 26 m | 29 m | 33 m |
+| Spitter range (turrets reach 30 m) | 22 m | 24 m | 25 m |
 | Turret damage to brutes | 80% | 70% | 55% |
 | Brutes arrive | every 5th sol | every 4th | every 3rd |
 | Attack fronts | up to 3 | up to 3 | up to 4 |

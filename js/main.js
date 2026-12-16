@@ -26,7 +26,7 @@ const BUILD_ORDER = ['drill', 'turret', 'wall', 'dome'];
 
 const KIND = {
   crawler: { hp: 30, speed: 5.2, dmg: 7, every: 0.9, r: 0.75, scale: 1, h: 0.6, hitR: 0.95, ore: 5, color: [3, 0.5, 2.8] },
-  spitter: { hp: 45, speed: 3.8, dmg: 9, every: 2.4, r: 0.8, scale: 1.15, h: 0.7, hitR: 1.0, ore: 10, color: [1.6, 3, 0.5], ranged: true, range: 20 },
+  spitter: { hp: 45, speed: 3.8, dmg: 9, every: 2.4, r: 0.8, scale: 1.15, h: 0.7, hitR: 1.0, ore: 10, color: [1.6, 3, 0.5], ranged: true },
   brute: { hp: 230, speed: 2.9, dmg: 22, every: 1.5, r: 1.9, scale: 2.6, h: 0.6, hitR: 0.9, ore: 60, color: [3.2, 0.6, 0.4] },
 };
 
@@ -35,7 +35,7 @@ const SMOKE = { tint: [0.1, 0.09, 0.09], alpha: 0.5, rise: 1.6 };
 const CALM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const CAM_DIST = 5.2;
 const BUILD_RADIUS = 78;
-const TURRET_RANGE = 30;
+const TURRET_RANGE = 30; // well beyond a spitter's reach on every level (difficulty.spitRange): the guns always get the first shots
 const SWARM = 0.2; // how fast the nights grow before the horde swells: creatures per sol, squared
 const FIELD_MAX = 80;
 const BRUTE_SWELL = 1; // how closely the number of brutes follows the size of the horde (0: not at all, 1: in step) // never more creatures than this on the field at once, whatever the sol
@@ -81,17 +81,17 @@ const DIFFICULTY = {
   easy: {
     name: 'EASY', blurb: 'More ore, longer days, weaker creatures. They come straight at you, one side at a time. A good first landing.',
     ore: 130, firstDay: 55, day: 45, hp: 1, dmg: 1, speed: 1, count: 1, swell: 1.18, drop: 1, alive: 30, crowd: 5,
-    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 26, bruteEvery: 5, plating: 0.8, fronts: 0, lull: 8, gun: [50, 40],
+    step: { turret: 15, drill: 20, dome: 40 }, spitterFrom: 3, spitRange: 22, bruteEvery: 5, plating: 0.8, fronts: 0, lull: 8, gun: [50, 40],
   },
   medium: {
     name: 'MEDIUM', blurb: 'The intended fight. They probe first, then pick at your turrets from range, come round the side, or send a brute in front.',
     ore: 100, firstDay: 50, day: 40, hp: 1.2, dmg: 1.2, speed: 1.08, count: 1.15, swell: 1.2, drop: 0.9, alive: 36, crowd: 5,
-    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 29, bruteEvery: 4, plating: 0.7, fronts: 0, lull: 6, gun: [60, 50],
+    step: { turret: 20, drill: 25, dome: 60 }, spitterFrom: 2, spitRange: 24, bruteEvery: 4, plating: 0.7, fronts: 0, lull: 6, gun: [60, 50],
   },
   hard: {
-    name: 'HARD', blurb: 'Less ore, shorter days, more waves. Runners that never retreat, two sides at once, spitters that outrange your turrets: you carry the fight.',
+    name: 'HARD', blurb: 'Less ore, shorter days, more waves. Runners that never retreat, two sides at once, hordes that swell fastest: you carry the fight.',
     ore: 90, firstDay: 45, day: 35, hp: 1.4, dmg: 1.45, speed: 1.15, count: 1.3, swell: 1.22, drop: 0.8, alive: 42, crowd: 6,
-    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 33, bruteEvery: 3, plating: 0.55, fronts: 1, lull: 4.5, gun: [80, 70],
+    step: { turret: 25, drill: 30, dome: 80 }, spitterFrom: 2, spitRange: 25, bruteEvery: 3, plating: 0.55, fronts: 1, lull: 4.5, gun: [80, 70],
   },
 };
 const SENS = 0.0022;
